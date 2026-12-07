@@ -449,8 +449,22 @@ function stockAtPricesPanel(mixes) {
     ${table([{ h: t('Mix') }, { h: t('Boxes'), n: true }, { h: t('Gross profit'), n: true }, { h: t('Margin'), n: true }], rows,
       { foot: [esc(t('Total')), esc(fmtNum(r.boxes)), esc(g ? fmtMoney(r.profit_usd * g, 'GNF') : fmtUsd(r.profit_usd)), `${fmtNum(r.margin, 1)} %`] })}</details>`, { tight: true });
 }
+// The latest GNF rate, to show landed costs in francs next to the dollars.
+function gnfRate() { const r = Q.latestRate('GNF'); return r && r.usd_per_unit ? { per: 1 / r.usd_per_unit, from: r.effective_from } : null; }
+const rateNote = fx => t('at the rate of {d} (1 USD = {r} GNF)', { d: fmtDate(fx.from), r: fmtNum(fx.per, 0) });
+// The landed cost per pair and the prices that give 15 / 20 / 25 % margin, in the price's currency.
+function costHint(m, cur) {
+  if (!m || !m.pairs_per_box) return '';
+  const fx = gnfRate(), inGnf = cur === 'GNF' && fx;
+  const cost = inGnf ? m.cost_pair_usd * fx.per : m.cost_pair_usd;
+  const fmt = v => (inGnf ? fmtMoney(v, 'GNF') : fmtUsd(v));
+  const at = k => (inGnf ? Math.ceil(cost / (1 - k) / 1000) * 1000 : Math.ceil(cost / (1 - k) * 10) / 10);   // rounded up, never under the margin
+  return `<p><b>${esc(t('Landed cost: {c} per pair', { c: fmt(cost) }))}</b>${inGnf ? ` — ${esc(fmtUsd(m.cost_pair_usd))} ${esc(rateNote(fx))}` : ''}</p>`
+    + `<p>${esc(t('Price for a margin of 15 %: {a} · 20 %: {b} · 25 %: {c}', { a: fmt(at(0.15)), b: fmt(at(0.20)), c: fmt(at(0.25)) }))}</p>`;
+}
 function pricelist() {
   const mixes = priceList();
+  const fx = gnfRate();
   const priced = mixes.filter(m => m.price).length;
   const out = [header(t('Price list'), { sub: esc(t('{p} of {n} mixes in stock have a price', { p: priced, n: mixes.length })),
     actions: `<a class="btn" href="#/doc/pricelist/all">${esc(t('Print for customers'))}</a><button class="btn" data-act="priceCsv">${esc(t('Download CSV'))}</button>` }), subnav('pricelist')];
@@ -460,12 +474,17 @@ function pricelist() {
     const po = esc(m.source_po_id ?? ''), L = esc(m.source_label);
     const rows = m.tiers.map(tr => ({ cells: [tr.min_boxes === 1 && !tr.max_boxes ? esc(t('Any quantity')) : esc(tr.max_boxes ? (tr.max_boxes === tr.min_boxes ? `${tr.min_boxes}` : `${tr.min_boxes} – ${tr.max_boxes}`) : t('{n} and more', { n: tr.min_boxes })),
       esc(fmtMoney(tr.price_per_pair, tr.currency_code)), esc(fmtMoney(tr.box_price, tr.currency_code)),
-      tr.margin === null ? '—' : `<span class="${tr.profit_usd < 0 ? 'neg' : ''}">${esc(fmtUsd(tr.profit_usd))}</span><span class="sub">${fmtNum(tr.margin, 0)} %</span>`,
+      tr.margin === null ? '—' : (() => {   // profit per pair, in francs when the price is in francs
+        const gnf = tr.currency_code === 'GNF' && fx, per = gnf ? tr.price_per_pair - m.cost_pair_usd * fx.per : tr.profit_usd / (m.pairs_per_box || 1);
+        return `<span class="${per < 0 ? 'neg' : ''}">${per >= 0 ? '+' : ''}${esc(gnf ? fmtMoney(per, 'GNF') : fmtUsd(per))}</span><span class="sub">${fmtNum(tr.margin, 0)} %</span>`;
+      })(),
       `<div class="rowacts"><button class="btn sm danger" data-act="delTier" data-id="${esc(tr.id)}">✕</button></div>`] }));
     out.push(panel(m.source_label, `<div class="panel-b"><p class="sub">${esc(m.styles.map(s => s.name + (s.color ? ' — ' + s.color : '')).join(', '))}</p>
       <div class="kv"><span>${esc(t('In stock'))}</span><b>${fmtNum(m.available)} ${esc(plural(m.available, 'box', 'boxes'))}</b><span>${esc(t('Pairs per box'))}</span><b>${fmtNum(m.pairs_per_box)}</b>
-      <span>${esc(t('Size run'))}</span><b class="mono">${esc(m.size_run)}</b><span>${esc(t('Cost'))}</span><b>${esc(fmtUsd(m.cost_box_usd))} / ${esc(t('box'))} · ${esc(fmtUsd(m.cost_pair_usd))} / ${esc(t('pair'))}</b></div></div>`
-      + (rows.length ? table([{ h: t('Boxes') }, { h: t('Per pair'), n: true }, { h: t('Per box'), n: true }, { h: t('Profit / box'), n: true, cls: 'hide-sm' }, { h: '' }], rows) : `<div class="panel-b">${empty(t('No price yet.'))}</div>`),
+      <span>${esc(t('Size run'))}</span><b class="mono">${esc(m.size_run)}</b><span>${esc(t('Landed cost'))}</span>${fx
+        ? `<b>${esc(fmtMoney(m.cost_pair_usd * fx.per, 'GNF'))} / ${esc(t('pair'))} · ${esc(fmtMoney(m.cost_box_usd * fx.per, 'GNF'))} / ${esc(t('box'))}<span class="sub" style="display:block;font-weight:400;margin-top:2px">${esc(fmtUsd(m.cost_pair_usd))} / ${esc(t('pair'))} · ${esc(fmtUsd(m.cost_box_usd))} / ${esc(t('box'))} — ${esc(rateNote(fx))}</span></b>`
+        : `<b>${esc(fmtUsd(m.cost_pair_usd))} / ${esc(t('pair'))} · ${esc(fmtUsd(m.cost_box_usd))} / ${esc(t('box'))}</b>`}</div></div>`
+      + (rows.length ? table([{ h: t('Boxes') }, { h: t('Per pair'), n: true }, { h: t('Per box'), n: true, cls: 'hide-sm' }, { h: t('Profit / pair'), n: true }, { h: '' }], rows) : `<div class="panel-b">${empty(t('No price yet.'))}</div>`),
     { tight: true, actions: `<div class="rowacts"><button class="btn sm primary" data-act="setPrice" data-po="${po}" data-l="${L}" data-min="1">${esc(m.price ? t('1-box price') : t('Set the price'))}</button>${m.price ? `<button class="btn sm" data-act="setPrice" data-po="${po}" data-l="${L}">+ ${esc(t('Quantity price'))}</button>` : ''}</div>` }));
   }
   return out.join('');
@@ -721,8 +740,10 @@ registerActions({
     const po = a.dataset.po === '' ? null : id(a.dataset.po), label = a.dataset.l;
     const base = one(`SELECT * FROM price_tiers WHERE source_po_id IS ? AND source_label = ? AND min_boxes = 1`, [po, label]);
     const isBase = a.dataset.min === '1';
+    const mix = priceList().find(x => String(x.source_po_id ?? '') === String(po ?? '') && x.source_label === label);
+    const hint = costHint(mix, base ? base.currency_code : 'GNF');
     openForm({ title: isBase ? t('1-box price — {l}', { l: label }) : t('Quantity price — {l}', { l: label }),
-      intro: isBase ? '' : esc(t('From this number of boxes, each pair costs less. Same currency as the 1-box price ({c}).', { c: base ? base.currency_code : '' })),
+      intro: hint + (isBase ? '' : `<p>${esc(t('From this number of boxes, each pair costs less. Same currency as the 1-box price ({c}).', { c: base ? base.currency_code : '' }))}</p>`),
       fields: [...(isBase ? [] : [{ name: 'min_boxes', label: t('From (boxes)'), type: 'number', value: 2 }]),
         { name: 'price_per_pair', label: t('Price per pair'), type: 'money', value: isBase && base ? base.price_per_pair : '' },
         ...(isBase ? [{ name: 'currency_code', label: t('Currency'), type: 'select', options: curOpts(), value: base ? base.currency_code : 'GNF' }] : []),

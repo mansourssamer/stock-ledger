@@ -222,5 +222,8 @@ export const FR_BUY = {
   'Each mix at its 1-box price, against its landed cost.': 'Chaque assortiment à son prix pour 1 carton, moins son coût de revient.',
   '1 USD = {r} GNF (rate of {d}).': '1 USD = {r} GNF (taux du {d}).',
   'Not counted, no price yet: {list} — landed cost {c}.': 'Non compté, pas encore de prix : {list} — coût de revient {c}.',
-  'Gross profit by mix': 'Marge brute par assortiment', '{p} per pair': '{p} par paire'
+  'Gross profit by mix': 'Marge brute par assortiment', '{p} per pair': '{p} par paire',
+  // landed cost in francs on the price list
+  'at the rate of {d} (1 USD = {r} GNF)': 'au taux du {d} (1 USD = {r} GNF)', 'Landed cost: {c} per pair': 'Coût de revient : {c} par paire',
+  'Price for a margin of 15 %: {a} · 20 %: {b} · 25 %: {c}': 'Prix pour une marge de 15 % : {a} · 20 % : {b} · 25 % : {c}', 'Profit / pair': 'Bénéfice / paire'
 };
