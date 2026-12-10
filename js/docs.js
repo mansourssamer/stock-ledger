@@ -144,7 +144,7 @@ function stockLang() {
   return docLang === 'en' || docLang === 'fr' ? docLang : (appLang() === 'en' ? 'en' : 'fr');
 }
 // Builds the PDF at once (the share sheet needs the tap), then shares or downloads it.
-function deliverPdf(make, share, title) {
+export function deliverPdf(make, share, title) {
   if (!pdfReady()) { toast('Préparation du PDF… réessayez dans un instant.'); loadPdfLib().catch(e => toast(e.message)); return; }
   let file;
   try { file = make(); } catch (e) { console.error(e); toast('Le PDF n’a pas pu être créé : ' + (e.message || e)); return; }

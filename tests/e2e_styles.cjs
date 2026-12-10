@@ -34,6 +34,11 @@ const srv = http.createServer((req, resp) => {
     await page.screenshot({ path: path.join(outDir, `styles-${tag}.png`), fullPage: true });
     const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 10000 }).catch(() => null), page.click('[data-act="stylesCsv"]')]);
     if (dl) { const f = path.join(outDir, `${tag}-${dl.suggestedFilename()}`); await dl.saveAs(f); o.csv = [dl.suggestedFilename(), fs.readFileSync(f, 'utf8').split('\r\n').slice(0, 4)]; } else o.csv = 'NO DOWNLOAD';
+    await page.waitForFunction(() => window.jspdf && window.jspdf.jsPDF && window.jspdf.jsPDF.API.autoTable, null, { timeout: 15000 }).catch(() => {});
+    for (const act of ['stylesPdfSave', 'stylesPdfSend']) {
+      const [pd] = await Promise.all([page.waitForEvent('download', { timeout: 15000 }).catch(() => null), page.click(`[data-act="${act}"]`)]);
+      if (pd) { const f = path.join(outDir, `${tag}-${act}-${pd.suggestedFilename()}`); await pd.saveAs(f); o[act] = `${pd.suggestedFilename()} ${fs.statSync(f).size} bytes`; } else o[act] = 'NO DOWNLOAD';
+    }
     await page.click('a.chip[href="#/styles/30"]'); await page.waitForTimeout(600);
     o.sub30 = await page.$eval('main .sub', s => s.textContent).catch(() => null);
     // English

@@ -13,6 +13,9 @@ import { poNo, csvCell, downloadText } from './buy.js';
 import { orderNo } from './sell.js';
 import { addDays } from './buying.js';
 import { latestRate } from './queries.js';
+import { deliverPdf } from './docs.js';
+import { loadPdfLib } from './stockdoc.js';
+import { pdfText } from './docpdf.js';
 
 const toast = m => window.dispatchEvent(new CustomEvent('sl-toast', { detail: m }));
 const usd = v => fmtUsd(v || 0);
@@ -304,11 +307,13 @@ const usd0 = v => { const n = Math.round(v || 0); return (n < 0 ? '−$' : '$') 
 function styles(...a) {
   const [preset, s, e] = a[0] === 'custom' ? R.resolveRange('custom', a[1], a[2]) : R.resolveRange(a[0] || 'all');
   const r = R.styleSizeReport(s, e);
-  STY = { r, name: `modeles-pointures-${preset === 'all' ? 'tout' : s + '-' + e}.csv` };
+  const period = preset === 'all' ? t('Since the start') : periodText(s, e);
+  STY = { r, period, name: `modeles-pointures-${preset === 'all' ? 'tout' : s + '-' + e}.csv` };
+  loadPdfLib().catch(err => console.warn(err));   // ready before the tap
   const fg = v => (r.gnf_per_usd ? `<span class="sub hide-sm">${esc(fmtMoney(v, 'GNF'))}</span>` : '');
   const boxes = (sold, recv) => `<span class="sub">${esc(t('{s} / {r} boxes', { s: fmtNum(pyRound(sold, 1)), r: fmtNum(pyRound(recv, 1)) }))}</span>`;
   const out = [header(t('Styles and sizes'), { sub: esc(preset === 'all' ? t('Since the start') : periodText(s, e)),
-    actions: `<button class="btn" onclick="window.print()">${esc(t('Print'))}</button><button class="btn" data-act="stylesCsv">${esc(t('Download CSV'))}</button>` }),
+    actions: `<button class="btn primary" data-act="stylesPdfSend">${esc(t('Send the PDF'))}</button><button class="btn" data-act="stylesPdfSave">${esc(t('Download the PDF'))}</button><button class="btn" data-act="stylesCsv">${esc(t('Download CSV'))}</button>` }),
     reportsNav('styles'), rangeBar('styles', preset, s, e)];
   out.push(tiles([tile(t('Boxes sold'), esc(fmtNum(r.boxes_sold)), esc(t('{p} pairs', { p: fmtNum(r.pairs_sold) }))),
     tile(t('Sales'), big(r.revenue), r.gnf_per_usd ? esc(fmtMoney(r.revenue_gnf, 'GNF')) : ''),
@@ -340,6 +345,58 @@ function styles(...a) {
   out.push(`<p class="sub">${esc(t('Boxes are sold whole, so the sizes sold follow what each box holds. {n} pairs were sold one by one in this period.', { n: fmtNum(r.loose_pairs) }))}</p>`);
   return out.join('');
 }
+// The same report as a PDF file (landscape A4): the period and totals, then the three tables.
+function stylesPdf(r, period, fileName) {
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ unit: 'pt', format: 'a4', orientation: 'landscape' });
+  const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = 36, INK = [28, 37, 48];
+  const T = v => pdfText(v === null || v === undefined ? '' : String(v));
+  const g = r.gnf_per_usd;
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(16); doc.setTextColor(...INK); doc.text(T(t('Styles and sizes')), M, M + 8);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(90);
+  doc.text(T(`${period} · ${t('Boxes sold')}: ${fmtNum(r.boxes_sold)} (${t('{p} pairs', { p: fmtNum(r.pairs_sold) })}) · ${t('Sales')}: ${usd0(r.revenue)}${g ? ' = ' + fmtMoney(r.revenue_gnf, 'GNF') : ''} · ${t('Gross profit')}: ${usd0(r.gross_profit)} (${pct(r.margin)})`), M, M + 26);
+  let y = M + 46;
+  const base = { margin: { left: M, right: M, top: M, bottom: 40 }, theme: 'grid',
+    styles: { font: 'helvetica', fontSize: 8, cellPadding: 3.5, textColor: INK, lineColor: [220, 214, 201], lineWidth: 0.4, overflow: 'linebreak' },
+    headStyles: { fillColor: INK, textColor: 255, fontStyle: 'bold', fontSize: 7.5 }, footStyles: { fillColor: [238, 234, 225], textColor: INK, fontStyle: 'bold' } };
+  const section = title => { if (y > H - 100) { doc.addPage(); y = M; } doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(...INK); doc.text(T(title), M, y); y += 8; };
+  const right = n => Object.fromEntries([...Array(n).keys()].map(i => [i + 1, { halign: 'right' }]));
+  // by style: a row per style and size run, the sizes sold under the name, a total line per split style
+  section(t('By style'));
+  const body = [], bold = new Set();
+  const line = (name, m, sizes) => [name + (sizes && sizes.length ? '\n' + sizes.map(([k, q]) => `${k}: ${fmtNum(q)}`).join(' · ') : ''), share(m.pct),
+    `${fmtNum(pyRound(m.sold_boxes ?? m.boxes_sold, 1))} / ${fmtNum(pyRound(m.recv_boxes, 1))}`, fmtNum(m.sold_pairs ?? m.pairs_sold), usd0(m.revenue),
+    g ? fmtMoney(m.revenue_gnf, 'GNF') : '', usd0(m.profit), pct(m.margin), fmtNum(pyRound(m.left_boxes, 1)) + (m.loose_left ? ` + ${fmtNum(pyRound(m.loose_left, 0))} ${t('pairs')}` : '')].map(T);
+  for (const x of r.styles) {
+    if (x.mix_rows.length <= 1) { const m = x.mix_rows[0]; body.push(line(x.name + (m ? ` · ${m.run}` : ''), x, m && m.sizes)); continue; }
+    for (const m of x.mix_rows) body.push(line(`${x.name} · ${m.run}`, m, m.sizes));
+    bold.add(body.length); body.push(line(t('Total {s}', { s: x.name }), x));
+  }
+  doc.autoTable({ ...base, startY: y, head: [[t('Style'), t('% sold'), t('Boxes sold'), t('pairs'), t('Sales') + ' ($)', t('Sales') + ' (FG)', t('Profit') + ' ($)', t('Margin'), t('In stock')].map(T)],
+    body, foot: [[t('Total'), '', fmtNum(r.boxes_sold), fmtNum(r.pairs_sold), usd0(r.revenue), g ? fmtMoney(r.revenue_gnf, 'GNF') : '', usd0(r.gross_profit), pct(r.margin), fmtNum(pyRound(r.styles.reduce((a, x) => a + x.left_boxes, 0), 0))].map(T)],
+    showFoot: 'lastPage', columnStyles: { 0: { cellWidth: 230 }, ...right(8) },
+    didParseCell: d => { if (d.section === 'body' && bold.has(d.row.index)) { d.cell.styles.fontStyle = 'bold'; d.cell.styles.fillColor = [246, 243, 236]; } } });
+  y = doc.lastAutoTable.finalY + 22;
+  // by size run
+  section(t('By size run'));
+  doc.autoTable({ ...base, startY: y, head: [[t('Size run'), t('Mixes'), t('% sold'), t('Boxes sold'), t('pairs'), t('Sales') + ' ($)', t('Profit') + ' ($)', t('Margin')].map(T)],
+    body: r.runs.map(x => [x.run === '—' ? t('Loose pairs') : x.run, x.run === '—' ? '' : fmtNum(x.mixes), x.run === '—' ? '' : share(x.pct), x.run === '—' ? '' : `${fmtNum(x.sold_boxes)} / ${fmtNum(x.recv_boxes)}`,
+      fmtNum(x.sold_pairs), usd0(x.revenue), usd0(x.profit), pct(x.margin)].map(T)), columnStyles: right(7) });
+  y = doc.lastAutoTable.finalY + 22;
+  // by size
+  section(t('By size'));
+  doc.autoTable({ ...base, startY: y, head: [[t('Size'), t('Pairs received'), t('Pairs sold'), t('% sold'), t('Share of pairs sold')].map(T)],
+    body: r.sizes.map(x => [x.size, fmtNum(x.recv), fmtNum(x.sold), share(x.pct), share(x.share)].map(T)), columnStyles: right(4), tableWidth: 420 });
+  y = doc.lastAutoTable.finalY + 14;
+  if (y > H - 50) { doc.addPage(); y = M; }
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(110);
+  doc.text(T(t('Boxes are sold whole, so the sizes sold follow what each box holds. {n} pairs were sold one by one in this period.', { n: fmtNum(r.loose_pairs) })), M, y);
+  const n = doc.internal.getNumberOfPages();
+  for (let i = 1; i <= n; i++) { doc.setPage(i); doc.setFontSize(8); doc.setTextColor(120); doc.text(T(`Stock & Ledger · ${t('Styles and sizes')} · ${period}`), M, H - 20); doc.text(`${i} / ${n}`, W - M, H - 20, { align: 'right' }); }
+  return new File([doc.output('blob')], fileName, { type: 'application/pdf' });
+}
+const sendStylesPdf = share => { if (!STY) return; const f = STY.name.replace(/\.csv$/, '.pdf').replace(/^modeles-pointures/, lang() === 'en' ? 'styles-sizes' : 'modeles-pointures');
+  deliverPdf(() => stylesPdf(STY.r, STY.period, f), share, t('Styles and sizes')); };
 function stylesCsv(r, name) {
   const p2 = v => (v === null || v === undefined ? '' : pyRound(v, 2));
   const rows = [['STYLES'], ['style', 'size_run', 'boxes_received', 'boxes_sold', 'pairs_received', 'pairs_sold', 'pct_sold', 'sales_usd', 'sales_gnf', 'cost_usd', 'gross_profit_usd', 'margin_pct', 'boxes_in_stock', 'loose_pairs_in_stock', 'pairs_sold_by_size'],
@@ -358,6 +415,7 @@ registerActions({
     run: () => F.costCorrectionsFix(), done: m => { toast(m); schedule(); } }),
   salesCsv: () => { if (LAST) salesCsv(LAST.rep, LAST.name); },
   stylesCsv: () => { if (STY) stylesCsv(STY.r, STY.name); },
+  stylesPdfSend: () => sendStylesPdf(true), stylesPdfSave: () => sendStylesPdf(false),
   copyText: async (a) => {
     const pre = a.closest('.panel').querySelector('.copytext');
     try { await navigator.clipboard.writeText(pre.textContent); toast(t('Copied.')); } catch { toast(t('Select the text and copy it.')); }
