@@ -4,7 +4,7 @@ import { all, one, val } from './localdb.js';
 import * as Q from './queries.js';
 import { salesInPeriod } from './reports.js';
 import { addDays, daysBetween, getSettings } from './buying.js';
-import { pyRound } from './util.js';
+import { pyRound, orderFx } from './util.js';
 import * as C from './ops/crm.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -24,7 +24,7 @@ function mixComposition(poId, label) {
 export function insights(T = today()) {
   const byOrder = new Map();
   salesInPeriod('1900-01-01', '9999-12-31 23:59:59', byOrder);
-  const rets = new Map(all(`SELECT r.order_id, SUM(ri.refund_amount * COALESCE(o.fx_rate_to_usd, 1)) AS refund, SUM(CASE WHEN ri.restocked THEN COALESCE(ri.cost_usd, 0) ELSE 0 END) AS back
+  const rets = new Map(all(`SELECT r.order_id, SUM(ri.refund_amount * ${orderFx('o.')}) AS refund, SUM(CASE WHEN ri.restocked THEN COALESCE(ri.cost_usd, 0) ELSE 0 END) AS back
                             FROM return_items ri JOIN returns r ON r.id = ri.return_id JOIN orders o ON o.id = r.order_id GROUP BY r.order_id`).map(r => [r.order_id, [r.refund || 0, r.back || 0]]));
   const boxes = new Map(all(`SELECT order_id, SUM(qty_boxes) as n FROM order_box_lines GROUP BY order_id`).map(r => [r.order_id, r.n || 0]));
   const pairs = new Map(all(`SELECT order_id, SUM(qty) as n FROM order_items WHERE box_id IS NULL GROUP BY order_id`).map(r => [r.order_id, r.n || 0]));

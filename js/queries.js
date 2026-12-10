@@ -2,7 +2,7 @@
 // that stock, values and balances come out exactly as before. Function names follow the
 // Python ones; each says where it came from.
 import { all, one, val, setInvalidate } from './localdb.js';
-import { pyRound } from './util.js';
+import { pyRound, orderFx } from './util.js';
 
 export const BASE_CURRENCY = 'USD';
 
@@ -196,10 +196,10 @@ function invoiceFinancialsRaw(invoiceId) {
 
 // app._customer_summary
 export function customerSummary(customerId) {
-  const invoices = all(`SELECT i.id, i.issued_at, o.currency_code, COALESCE(o.fx_rate_to_usd, 1) as fx
+  const invoices = all(`SELECT i.id, i.issued_at, o.currency_code, ${orderFx('o.')} as fx
                         FROM invoices i JOIN orders o ON o.id = i.order_id WHERE o.customer_id = ? AND i.status != 'void'`, [customerId]);
   let outstanding = 0, sold = 0, paidTotal = 0, oldest = null;
-  let credit = val(`SELECT COALESCE(SUM(ip.amount * COALESCE(o.fx_rate_to_usd, 1)), 0)
+  let credit = val(`SELECT COALESCE(SUM(ip.amount * ${orderFx('o.')}), 0)
                     FROM invoice_payments ip JOIN invoices i ON i.id = ip.invoice_id JOIN orders o ON o.id = i.order_id
                     WHERE o.customer_id = ? AND NOT EXISTS (SELECT 1 FROM invoices i3 WHERE i3.order_id = o.id AND i3.status != 'void')`, [customerId]) || 0;
   for (const inv of invoices) {
@@ -253,7 +253,7 @@ export function returnedWhat(boxLineId, variantId) {
 
 export function customerLedger(customerId) {
   const events = [];
-  const invoices = all(`SELECT i.id, i.invoice_number, i.issued_at, i.status, o.id as order_id, o.currency_code, COALESCE(o.fx_rate_to_usd, 1) as fx
+  const invoices = all(`SELECT i.id, i.invoice_number, i.issued_at, i.status, o.id as order_id, o.currency_code, ${orderFx('o.')} as fx
                         FROM invoices i JOIN orders o ON o.id = i.order_id WHERE o.customer_id = ? AND i.status != 'void' ORDER BY i.issued_at`, [customerId]);
   for (const inv of invoices) {
     const gross = val(`SELECT COALESCE((SELECT SUM(bl.qty_boxes * bl.price_per_box) FROM order_box_lines bl WHERE bl.order_id = ?), 0)
@@ -265,12 +265,12 @@ export function customerLedger(customerId) {
       events.push({ when: p.paid_at, kind: 'payment', label: inv.invoice_number, note: p.note, order_id: inv.order_id, charge: 0, payment: p.amount, currency_code: inv.currency_code, fx: inv.fx });
     }
   }
-  for (const p of all(`SELECT ip.*, i.invoice_number, o.id as order_id, o.currency_code, COALESCE(o.fx_rate_to_usd, 1) as fx
+  for (const p of all(`SELECT ip.*, i.invoice_number, o.id as order_id, o.currency_code, ${orderFx('o.')} as fx
                        FROM invoice_payments ip JOIN invoices i ON i.id = ip.invoice_id JOIN orders o ON o.id = i.order_id
                        WHERE o.customer_id = ? AND NOT EXISTS (SELECT 1 FROM invoices i3 WHERE i3.order_id = o.id AND i3.status != 'void')`, [customerId])) {
     events.push({ when: p.paid_at, kind: 'payment', label: p.invoice_number, cancelled: true, order_id: p.order_id, charge: 0, payment: p.amount, currency_code: p.currency_code, fx: p.fx });
   }
-  for (const r of all(`SELECT r.created_at, r.reason, ri.refund_amount, ri.qty, ri.order_box_line_id, ri.variant_id, o.id as order_id, o.currency_code, COALESCE(o.fx_rate_to_usd, 1) as fx
+  for (const r of all(`SELECT r.created_at, r.reason, ri.refund_amount, ri.qty, ri.order_box_line_id, ri.variant_id, o.id as order_id, o.currency_code, ${orderFx('o.')} as fx
                        FROM returns r JOIN return_items ri ON ri.return_id = r.id JOIN orders o ON o.id = r.order_id
                        WHERE o.customer_id = ? AND o.status = 'fulfilled'
                          AND EXISTS (SELECT 1 FROM invoices i4 WHERE i4.order_id = o.id AND i4.status != 'void')`, [customerId])) {
@@ -346,7 +346,7 @@ export function dashboardFigures() {
   const outstandingRows = all(`
     SELECT i.id, (${ORDER_VALUE_SQL}) as value,
            COALESCE((SELECT SUM(ip.amount) FROM invoice_payments ip WHERE ip.invoice_id = i.id), 0) as paid,
-           COALESCE(o.fx_rate_to_usd, 1) as fx
+           ${orderFx('o.')} as fx
     FROM invoices i JOIN orders o ON o.id = i.order_id WHERE i.status != 'void'`);
   const outstandingTotal = outstandingRows.reduce((s, r) => s + Math.max(r.value - r.paid, 0) * r.fx, 0);
   const outstandingCount = outstandingRows.filter(r => r.value - r.paid > 0.004).length;
@@ -408,7 +408,7 @@ export function customerExposureUsd(customerId, summary = null) {
   const s = summary || customerSummary(customerId);
   let unbilled = 0;
   for (const o of uninvoicedFulfilled(customerId)) {
-    const fx = val(`SELECT COALESCE(fx_rate_to_usd, 1) FROM orders WHERE id = ?`, [o.id]);
+    const fx = val(`SELECT ${orderFx('')} FROM orders WHERE id = ?`, [o.id]);
     unbilled += (o.order_total || 0) * fx;
   }
   return Math.max(s.outstanding_usd + unbilled - (s.credit_usd || 0), 0);

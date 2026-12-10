@@ -91,3 +91,8 @@ export function daysBetween(a, b) {
 }
 
 export const opt = (v, label, sel) => `<option value="${esc(v)}"${sel ? ' selected' : ''}>${esc(label)}</option>`;
+
+// SQL for an order's rate to USD (a = the orders alias with its dot, or ''): the rate fixed when it
+// was delivered; not delivered yet (invoiced or paid before delivery) → the rate on the order's day
+// (the earliest rate if none is that old); 1 only when the currency has no rate at all (USD).
+export const orderFx = (a = '') => `COALESCE(${a}fx_rate_to_usd, (SELECT er.usd_per_unit FROM exchange_rates er WHERE er.currency_code = ${a}currency_code AND er.effective_from <= substr(${a}created_at, 1, 10) ORDER BY er.effective_from DESC, er.id DESC LIMIT 1), (SELECT er.usd_per_unit FROM exchange_rates er WHERE er.currency_code = ${a}currency_code ORDER BY er.effective_from, er.id LIMIT 1), 1)`;

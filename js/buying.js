@@ -2,7 +2,7 @@
 // same thresholds. A "model" is a style + colour + size run, followed across purchase orders.
 // Days are 'YYYY-MM-DD' strings (UTC, like the old app).
 import { all, val, run, ins } from './localdb.js';
-import { pyRound } from './util.js';
+import { pyRound, orderFx } from './util.js';
 import { t } from './i18n.js';
 import { refuse, asId } from './ops/common.js';
 
@@ -163,7 +163,7 @@ export function plan(today = null, settings = null) {
     }
   }
   for (const [k, m] of M) data.get(k).on_order = m.groups.filter(g => !g.received_at).reduce((a, g) => a + g.box_count, 0);
-  for (const r of all(`SELECT bl.source_po_id, bl.source_label, bl.qty_boxes, bl.price_per_box, o.fulfilled_at, o.customer_id, COALESCE(o.fx_rate_to_usd, 1) as fx
+  for (const r of all(`SELECT bl.source_po_id, bl.source_label, bl.qty_boxes, bl.price_per_box, o.fulfilled_at, o.customer_id, ${orderFx('o.')} as fx
                        FROM order_box_lines bl JOIN orders o ON o.id = bl.order_id WHERE o.status = 'fulfilled' AND o.fulfilled_at IS NOT NULL ORDER BY bl.id`)) {
     const k = keyOf(r.source_po_id, r.source_label);
     if (!k) continue;
@@ -173,7 +173,7 @@ export function plan(today = null, settings = null) {
     d.sales_rev += r.qty_boxes * r.price_per_box * r.fx;
     inc(d.customers, r.customer_id, r.qty_boxes);
   }
-  for (const r of all(`SELECT bl.source_po_id, bl.source_label, ri.qty, ri.restocked, ri.refund_amount, r.created_at, o.customer_id, COALESCE(o.fx_rate_to_usd, 1) as fx
+  for (const r of all(`SELECT bl.source_po_id, bl.source_label, ri.qty, ri.restocked, ri.refund_amount, r.created_at, o.customer_id, ${orderFx('o.')} as fx
                        FROM return_items ri JOIN returns r ON r.id = ri.return_id JOIN order_box_lines bl ON bl.id = ri.order_box_line_id
                        JOIN orders o ON o.id = r.order_id WHERE o.status = 'fulfilled' ORDER BY ri.id`)) {
     const k = keyOf(r.source_po_id, r.source_label);
@@ -186,7 +186,7 @@ export function plan(today = null, settings = null) {
     inc(d.customers, r.customer_id, -r.qty);
   }
   for (const r of all(`SELECT pp.kind, pp.qty, pp.created_at, b.source_po_id, b.source_label, oi.unit_price, o.fulfilled_at, o.customer_id,
-                         COALESCE(o.fx_rate_to_usd, 1) as fx, r.created_at as returned_at
+                         ${orderFx('o.')} as fx, r.created_at as returned_at
                        FROM pair_picks pp JOIN boxes b ON b.id = pp.box_id LEFT JOIN order_items oi ON oi.id = pp.order_item_id
                        LEFT JOIN orders o ON o.id = oi.order_id LEFT JOIN return_items ri ON ri.id = pp.return_item_id
                        LEFT JOIN returns r ON r.id = ri.return_id WHERE pp.box_id IS NOT NULL ORDER BY pp.id`)) {

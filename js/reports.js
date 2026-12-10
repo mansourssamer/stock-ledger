@@ -2,6 +2,7 @@
 // report_costing, _financial_position, report_balance_sheet, _daily_report, _sales_report,
 // _monthly_report), with the same SQL and the same rules, so every figure matches.
 // Each function returns the data the old page was given; js/reportpages.js draws it.
+import { orderFx } from './util.js';
 import { all, one, val } from './localdb.js';
 import * as Q from './queries.js';
 import { addDays, daysBetween, todayStr } from './buying.js';
@@ -37,7 +38,7 @@ export function salesInPeriod(start, endIncl, byOrder = null) {
     const d = byProduct.get(name);
     d.revenue += rev; d.cost += cst; d.qty += qty;
   };
-  for (const o of all(`SELECT id, fulfilled_at, COALESCE(fx_rate_to_usd, 1) as fx FROM orders
+  for (const o of all(`SELECT id, fulfilled_at, ${orderFx('')} as fx FROM orders
                        WHERE status = 'fulfilled' AND fulfilled_at IS NOT NULL AND fulfilled_at >= ? AND fulfilled_at <= ? ORDER BY id`, [start, endIncl])) {
     const fx = o.fx;
     let revO = 0.0, costO = 0.0;
@@ -79,7 +80,7 @@ export function salesInPeriod(start, endIncl, byOrder = null) {
     revenue += revO; cost += costO;
     if (byOrder) byOrder.set(o.id, { revenue: revO, cost: costO });
   }
-  for (const r of all(`SELECT ri.*, r.created_at as returned_at, COALESCE(o.fx_rate_to_usd, 1) as fx, bl.source_po_id, bl.source_label, p.name as product_name
+  for (const r of all(`SELECT ri.*, r.created_at as returned_at, ${orderFx('o.')} as fx, bl.source_po_id, bl.source_label, p.name as product_name
                        FROM return_items ri JOIN returns r ON r.id = ri.return_id JOIN orders o ON o.id = r.order_id
                        LEFT JOIN order_box_lines bl ON bl.id = ri.order_box_line_id LEFT JOIN order_items oi ON oi.id = ri.order_item_id
                        LEFT JOIN variants v ON v.id = oi.variant_id LEFT JOIN products p ON p.id = v.product_id
@@ -198,7 +199,7 @@ export function costCorrectionCheck() {
 export function pnl(preset, start, end) {
   const endI = end + ' 23:59:59';
   const [netSales, cogsAtSale] = salesInPeriod(start, endI);
-  const returns = val(`SELECT COALESCE(SUM(ri.refund_amount * COALESCE(o.fx_rate_to_usd, 1)), 0) FROM return_items ri JOIN returns r ON r.id = ri.return_id
+  const returns = val(`SELECT COALESCE(SUM(ri.refund_amount * ${orderFx('o.')}), 0) FROM return_items ri JOIN returns r ON r.id = ri.return_id
                        JOIN orders o ON o.id = r.order_id WHERE o.status = 'fulfilled' AND r.created_at >= ? AND r.created_at <= ?`, [start, endI]) || 0;
   const adj = sumCorrections(start, end);
   const cogs = cogsAtSale + adj;
@@ -400,7 +401,7 @@ function byCurrency(amounts) {
 export function owedAt(end) {
   let owed = 0, niUsd = 0;
   const ni = [];
-  for (const o of all(`SELECT o.id, COALESCE(o.fx_rate_to_usd, 1) as fx, EXISTS (SELECT 1 FROM invoices i WHERE i.order_id = o.id AND i.issued_at <= ?) as invoiced
+  for (const o of all(`SELECT o.id, ${orderFx('o.')} as fx, EXISTS (SELECT 1 FROM invoices i WHERE i.order_id = o.id AND i.issued_at <= ?) as invoiced
                        FROM orders o WHERE o.status = 'fulfilled' AND o.fulfilled_at <= ? ORDER BY o.id`, [end, end])) {
     const [due, paid] = orderPositionOn(o.id, end);
     const left = Math.max(due - paid, 0) * o.fx;
@@ -420,7 +421,7 @@ export function dailyReport(d) {
   const orders = [];
   const salesByCur = new Map();
   let boxesSold = 0, pairsSold = 0;
-  for (const o of all(`SELECT o.id, o.currency_code, COALESCE(o.fx_rate_to_usd, 1) as fx, o.fulfilled_at, c.name as customer_name FROM orders o
+  for (const o of all(`SELECT o.id, o.currency_code, ${orderFx('o.')} as fx, o.fulfilled_at, c.name as customer_name FROM orders o
                        LEFT JOIN customers c ON c.id = o.customer_id WHERE o.status = 'fulfilled' AND o.fulfilled_at >= ? AND o.fulfilled_at <= ? ORDER BY o.fulfilled_at, o.id`, [d, end])) {
     const lines = [];
     let ob = 0, op = 0;
@@ -444,14 +445,14 @@ export function dailyReport(d) {
     orders.push({ id: o.id, customer: o.customer_name, currency_code: o.currency_code, lines, boxes: ob, pairs: op, total, total_usd: fig.revenue,
       profit_usd: fig.revenue - fig.cost, paid, owed: Math.max(dueEod - paid, 0), status, invoice_number: inv ? inv.invoice_number : null });
   }
-  const payments = all(`SELECT ip.*, i.invoice_number, o.id as order_id, o.currency_code, COALESCE(o.fx_rate_to_usd, 1) as fx, c.name as customer_name,
+  const payments = all(`SELECT ip.*, i.invoice_number, o.id as order_id, o.currency_code, ${orderFx('o.')} as fx, c.name as customer_name,
                           (SELECT a.name FROM cash_transactions t JOIN cash_accounts a ON a.id = t.account_id WHERE t.ref_type = 'invoice_payment' AND t.ref_id = ip.id LIMIT 1) as account_name
                         FROM invoice_payments ip JOIN invoices i ON i.id = ip.invoice_id JOIN orders o ON o.id = i.order_id LEFT JOIN customers c ON c.id = o.customer_id
                         WHERE ip.paid_at >= ? AND ip.paid_at <= ? AND i.status != 'void' ORDER BY ip.paid_at, ip.id`, [d, end]);
   const collectedByCur = new Map();
   let collectedUsd = 0;
   for (const p of payments) { madd(collectedByCur, p.currency_code, p.amount); collectedUsd += p.amount * p.fx; }
-  const returns = all(`SELECT r.order_id, r.reason, ri.qty, ri.restocked, ri.refund_amount, ri.order_box_line_id, o.currency_code, COALESCE(o.fx_rate_to_usd, 1) as fx, c.name as customer_name
+  const returns = all(`SELECT r.order_id, r.reason, ri.qty, ri.restocked, ri.refund_amount, ri.order_box_line_id, o.currency_code, ${orderFx('o.')} as fx, c.name as customer_name
                        FROM return_items ri JOIN returns r ON r.id = ri.return_id JOIN orders o ON o.id = r.order_id LEFT JOIN customers c ON c.id = o.customer_id
                        WHERE o.status = 'fulfilled' AND r.created_at >= ? AND r.created_at <= ? ORDER BY ri.id`, [d, end]).map(r => ({ ...r, unit: r.order_box_line_id ? 'box(es)' : 'pair(s)' }));
   const returnsUsd = returns.reduce((s, r) => s + r.refund_amount * r.fx, 0);
@@ -484,9 +485,9 @@ function periodTotals(s, e) {
 }
 export function salesReport(start, end, group = 'day', compare = null) {
   const byDay = (sql) => new Map(all(sql, [start, end]).map(r => { const v = Object.values(r); return [d10(v[0]), v[1] || 0.0]; }));
-  const collected = byDay(`SELECT substr(ip.paid_at, 1, 10) as d, SUM(ip.amount * COALESCE(o.fx_rate_to_usd, 1)) as v FROM invoice_payments ip JOIN invoices i ON i.id = ip.invoice_id
+  const collected = byDay(`SELECT substr(ip.paid_at, 1, 10) as d, SUM(ip.amount * ${orderFx('o.')}) as v FROM invoice_payments ip JOIN invoices i ON i.id = ip.invoice_id
                            JOIN orders o ON o.id = i.order_id WHERE i.status != 'void' AND substr(ip.paid_at, 1, 10) >= ? AND substr(ip.paid_at, 1, 10) <= ? GROUP BY d`);
-  const refunds = byDay(`SELECT substr(r.created_at, 1, 10) as d, SUM(ri.refund_amount * COALESCE(o.fx_rate_to_usd, 1)) as v FROM return_items ri JOIN returns r ON r.id = ri.return_id
+  const refunds = byDay(`SELECT substr(r.created_at, 1, 10) as d, SUM(ri.refund_amount * ${orderFx('o.')}) as v FROM return_items ri JOIN returns r ON r.id = ri.return_id
                          JOIN orders o ON o.id = r.order_id WHERE o.status = 'fulfilled' AND substr(r.created_at, 1, 10) >= ? AND substr(r.created_at, 1, 10) <= ? GROUP BY d`);
   const expenses = byDay(`SELECT expense_date, SUM(amount * COALESCE(fx_rate_to_usd, 1)) as v FROM expenses WHERE expense_date >= ? AND expense_date <= ? GROUP BY expense_date`);
   const corrections = byDay(`SELECT adjusted_on, SUM(amount_usd) as v FROM cogs_adjustments WHERE adjusted_on >= ? AND adjusted_on <= ? GROUP BY adjusted_on`);
@@ -624,7 +625,7 @@ export function styleSizeReport(start, end) {
   const sizeSold = new Map(), prodBoxes = new Map(), prodGnf = new Map();
   let boxesSold = 0, loosePairs = 0, revenueGnf = 0;
   const LOOSE = mixOf(null, '');   // loose pairs whose box is not known
-  for (const o of all(`SELECT id, currency_code as cur, COALESCE(fx_rate_to_usd, 1) as fx FROM orders
+  for (const o of all(`SELECT id, currency_code as cur, ${orderFx('')} as fx FROM orders
                        WHERE status = 'fulfilled' AND fulfilled_at IS NOT NULL AND fulfilled_at >= ? AND fulfilled_at <= ? ORDER BY id`, [start, endI])) {
     for (const line of all(`SELECT * FROM order_box_lines WHERE order_id = ? ORDER BY id`, [o.id])) {
       const m = mixOf(line.source_po_id, line.source_label);
@@ -652,7 +653,7 @@ export function styleSizeReport(start, end) {
       loosePairs += it.qty; revenueGnf += gnf;
     }
   }
-  for (const r of all(`SELECT ri.*, COALESCE(o.fx_rate_to_usd, 1) as fx, o.currency_code as cur, bl.source_po_id, bl.source_label, v.size, p.name as product_name
+  for (const r of all(`SELECT ri.*, ${orderFx('o.')} as fx, o.currency_code as cur, bl.source_po_id, bl.source_label, v.size, p.name as product_name
                        FROM return_items ri JOIN returns r ON r.id = ri.return_id JOIN orders o ON o.id = r.order_id
                        LEFT JOIN order_box_lines bl ON bl.id = ri.order_box_line_id LEFT JOIN order_items oi ON oi.id = ri.order_item_id
                        LEFT JOIN variants v ON v.id = oi.variant_id LEFT JOIN products p ON p.id = v.product_id
