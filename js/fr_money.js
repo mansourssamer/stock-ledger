@@ -129,5 +129,11 @@ export const FR_MONEY = {
   'Month to date: sales': 'Mois en cours : ventes', 'Month to date: net': 'Mois en cours : net', 'Month to date': 'Mois en cours', 'delivered but not invoiced': 'livré mais pas facturé',
   'Send to your partners': 'Envoyer à vos associés', 'Select the text and copy it.': 'Sélectionnez le texte et copiez-le.',
   'Sales report': 'Rapport des ventes', 'Monthly report': 'Rapport du mois', 'Monthly sales report': 'Rapport mensuel des ventes', 'Sales delivered': 'Ventes livrées', 'Best day': 'Meilleur jour',
-  'Best day: {d} ({a}).': 'Meilleur jour : {d} ({a}).', 'Best customers': 'Meilleurs clients', 'Best styles': 'Meilleurs modèles', 'Compared with {p}.': 'Comparé à {p}.', 'owed now: {a}': 'dû maintenant : {a}'
+  'Best day: {d} ({a}).': 'Meilleur jour : {d} ({a}).', 'Best customers': 'Meilleurs clients', 'Best styles': 'Meilleurs modèles', 'Compared with {p}.': 'Comparé à {p}.', 'owed now: {a}': 'dû maintenant : {a}',
+  // styles and sizes report
+  'Styles and sizes': 'Modèles et pointures', 'Since the start': 'Depuis le début', '{s} / {r} boxes': '{s} / {r} cartons', 'Boxes sold': 'Cartons vendus',
+  '{p} pairs': '{p} paires', 'By style': 'Par modèle', '% of the pairs received that are sold': '% des paires reçues qui sont vendues', 'By size run': 'Par série de pointures',
+  'Mixes': 'Assortiments', 'Same style, different size runs': 'Même modèle, séries différentes', 'By size': 'Par pointure', 'Pairs received': 'Paires reçues',
+  'Pairs sold': 'Paires vendues', '% sold': '% vendu', 'Share of pairs sold': 'Part des paires vendues',
+  'Boxes are sold whole, so the sizes sold follow what each box holds. {n} pairs were sold one by one in this period.': 'Les cartons se vendent entiers : les pointures vendues suivent le contenu des cartons. {n} paires ont été vendues à l’unité sur cette période.'
 };

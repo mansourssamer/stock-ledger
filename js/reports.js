@@ -585,3 +585,147 @@ export function salesRange(preset = '', start = '', end = '', group = '') {
   if (group === 'day' && n > 400) group = 'month';
   return [s, e, group, preset];
 }
+
+// ---------- sales by style, size run and size ----------
+// What sold in the period per style (product), per size run (the sizes a mix's boxes hold:
+// 37–41, 41–45…) and per size, against what came in. Sales and costs are worked out exactly as
+// salesInPeriod does, so the totals tie with the overview; sizes come from the boxes that left
+// and from the loose pairs. What came in and what is left are counted for all time.
+export function styleSizeReport(start, end) {
+  const endI = end + ' 23:59:59';
+  const [revenue, cost, , byProduct] = salesInPeriod(start, endI);
+  const g = Q.latestRate('GNF'), gnfPer = g && g.usd_per_unit ? 1 / g.usd_per_unit : null;
+  const inGnf = (amount, cur, fx) => (cur === 'GNF' ? amount : gnfPer ? amount * fx * gnfPer : 0);
+  const kOf = (po, label) => `${po ?? ''}|${label}`;
+  const num = s => { const n = parseFloat(String(s ?? '').replace(',', '.')); return Number.isFinite(n) ? n : null; };
+  // the mixes: what their boxes hold, what came in, what is left
+  const mixes = new Map(), prodIds = new Map(), sizeRecv = new Map();
+  const mixOf = (po, label) => {
+    const k = kOf(po, label);
+    if (!mixes.has(k)) mixes.set(k, { po, label, recv_boxes: 0, left_boxes: 0, recv_pairs: 0, loose_left: 0, comp: new Map(), sizes: new Set(), sold_boxes: 0, sold_pairs: 0, revenue: 0, revenue_gnf: 0, cost: 0 });
+    return mixes.get(k);
+  };
+  for (const r of all(`SELECT source_po_id as po, source_label as label, COUNT(*) as n, SUM(CASE WHEN status = 'in_stock' THEN 1 ELSE 0 END) as left_n FROM boxes GROUP BY source_po_id, source_label`)) {
+    const m = mixOf(r.po, r.label); m.recv_boxes = r.n; m.left_boxes = r.left_n;
+  }
+  for (const r of all(`SELECT b.source_po_id as po, b.source_label as label, b.status, bi.qty, bi.qty_left, v.size, p.id as pid, p.name as pname
+                       FROM boxes b JOIN box_items bi ON bi.box_id = b.id JOIN variants v ON v.id = bi.variant_id JOIN products p ON p.id = v.product_id`)) {
+    const m = mixOf(r.po, r.label);
+    m.recv_pairs += r.qty; m.sizes.add(String(r.size));
+    madd(m.comp, r.pname, r.qty);
+    if (r.status === 'open') m.loose_left += r.qty_left || 0;
+    madd(sizeRecv, String(r.size), r.qty);
+    prodIds.set(r.pname, r.pid);
+  }
+  // pairs of each size in one box of a mix (for returns)
+  const perBox = m => { const out = new Map(); for (const [s, q] of all(`SELECT v.size as s, SUM(bi.qty) as q FROM box_items bi JOIN variants v ON v.id = bi.variant_id
+      WHERE bi.box_id = (SELECT id FROM boxes WHERE source_po_id IS ? AND source_label = ? LIMIT 1) GROUP BY v.size`, [m.po, m.label]).map(x => [String(x.s), x.q])) out.set(s, q); return out; };
+  // what sold in the period
+  const sizeSold = new Map(), prodBoxes = new Map(), prodGnf = new Map();
+  let boxesSold = 0, loosePairs = 0, revenueGnf = 0;
+  const LOOSE = mixOf(null, '');   // loose pairs whose box is not known
+  for (const o of all(`SELECT id, currency_code as cur, COALESCE(fx_rate_to_usd, 1) as fx FROM orders
+                       WHERE status = 'fulfilled' AND fulfilled_at IS NOT NULL AND fulfilled_at >= ? AND fulfilled_at <= ? ORDER BY id`, [start, endI])) {
+    for (const line of all(`SELECT * FROM order_box_lines WHERE order_id = ? ORDER BY id`, [o.id])) {
+      const m = mixOf(line.source_po_id, line.source_label);
+      const lineRev = line.qty_boxes * line.price_per_box * o.fx, lineGnf = inGnf(line.qty_boxes * line.price_per_box, o.cur, o.fx);
+      m.sold_boxes += line.qty_boxes; m.revenue += lineRev; m.revenue_gnf += lineGnf;
+      boxesSold += line.qty_boxes; revenueGnf += lineGnf;
+      for (const a of all(`SELECT box_id FROM order_box_allocations WHERE order_box_line_id = ? ORDER BY id`, [line.id])) {
+        for (const it of all(`SELECT bi.qty, bi.unit_cost, v.size FROM box_items bi JOIN variants v ON v.id = bi.variant_id WHERE bi.box_id = ? ORDER BY bi.id`, [a.box_id])) {
+          m.cost += it.qty * it.unit_cost; m.sold_pairs += it.qty; madd(sizeSold, String(it.size), it.qty);
+        }
+      }
+      const ret = one(`SELECT COALESCE(SUM(qty), 0) as q, COALESCE(SUM(cost_usd), 0) as c FROM return_items WHERE order_box_line_id = ?`, [line.id]);
+      if (ret.q) m.cost += ret.c;
+      const tot = sumv(m.comp.values()) || 1;
+      for (const [nm, q] of m.comp) { madd(prodBoxes, nm, line.qty_boxes * q / tot); madd(prodGnf, nm, lineGnf * q / tot); }
+    }
+    for (const it of all(`SELECT oi.*, v.size, p.name as product_name, p.cost_price FROM order_items oi JOIN variants v ON v.id = oi.variant_id
+                          JOIN products p ON p.id = v.product_id WHERE oi.order_id = ? AND oi.box_id IS NULL ORDER BY oi.id`, [o.id])) {
+      const pick = one(`SELECT b.source_po_id as po, b.source_label as label FROM pair_picks pp JOIN boxes b ON b.id = pp.box_id WHERE pp.order_item_id = ? AND pp.kind = 'sale' LIMIT 1`, [it.id]);
+      const m = pick ? mixOf(pick.po, pick.label) : LOOSE;
+      const unit = it.unit_cost_usd !== null ? it.unit_cost_usd : loosePairCostUsd(it.variant_id, it.cost_price);
+      const gnf = inGnf(it.qty * it.unit_price, o.cur, o.fx);
+      m.revenue += it.qty * it.unit_price * o.fx; m.revenue_gnf += gnf; m.cost += it.qty * unit; m.sold_pairs += it.qty;
+      madd(sizeSold, String(it.size), it.qty); madd(prodGnf, it.product_name, gnf);
+      loosePairs += it.qty; revenueGnf += gnf;
+    }
+  }
+  for (const r of all(`SELECT ri.*, COALESCE(o.fx_rate_to_usd, 1) as fx, o.currency_code as cur, bl.source_po_id, bl.source_label, v.size, p.name as product_name
+                       FROM return_items ri JOIN returns r ON r.id = ri.return_id JOIN orders o ON o.id = r.order_id
+                       LEFT JOIN order_box_lines bl ON bl.id = ri.order_box_line_id LEFT JOIN order_items oi ON oi.id = ri.order_item_id
+                       LEFT JOIN variants v ON v.id = oi.variant_id LEFT JOIN products p ON p.id = v.product_id
+                       WHERE o.status = 'fulfilled' AND r.created_at >= ? AND r.created_at <= ? ORDER BY ri.id`, [start, endI])) {
+    const refund = r.refund_amount * r.fx, back = r.restocked ? (r.cost_usd || 0.0) : 0.0, gnf = inGnf(r.refund_amount, r.cur, r.fx);
+    revenueGnf -= gnf;
+    if (r.order_box_line_id) {
+      const m = mixOf(r.source_po_id, r.source_label);
+      m.revenue -= refund; m.cost -= back; m.revenue_gnf -= gnf; m.sold_boxes -= r.qty; boxesSold -= r.qty;
+      for (const [s, q] of perBox(m)) { madd(sizeSold, s, -r.qty * q); m.sold_pairs -= r.qty * q; }
+      const tot = sumv(m.comp.values()) || 1;
+      for (const [nm, q] of m.comp) { madd(prodBoxes, nm, -r.qty * q / tot); madd(prodGnf, nm, -gnf * q / tot); }
+    } else {
+      LOOSE.revenue -= refund; LOOSE.cost -= back; LOOSE.revenue_gnf -= gnf; LOOSE.sold_pairs -= r.qty; loosePairs -= r.qty;
+      if (r.size !== null && r.size !== undefined) madd(sizeSold, String(r.size), -r.qty);
+      if (r.product_name) madd(prodGnf, r.product_name, -gnf);
+    }
+  }
+  for (const r of all(`SELECT pp.qty, pp.unit_cost, b.source_po_id as po, b.source_label as label FROM pair_picks pp LEFT JOIN boxes b ON b.id = pp.box_id
+                       WHERE pp.kind = 'count' AND pp.created_at >= ? AND pp.created_at <= ? ORDER BY pp.id`, [start, endI])) {
+    (r.label !== null && r.label !== undefined ? mixOf(r.po, r.label) : LOOSE).cost += r.qty * r.unit_cost;
+  }
+  // size run of a mix: 37–41 from the sizes its boxes hold
+  const runOf = m => {
+    const ns = [...m.sizes].map(num);
+    if (!ns.length) return '—';
+    if (ns.some(n => n === null)) return [...m.sizes].join(', ');
+    const lo = Math.min(...ns), hi = Math.max(...ns);
+    return lo === hi ? String(lo) : `${lo}–${hi}`;
+  };
+  const list = [...mixes.values()].filter(m => m.recv_boxes || m.sold_pairs || m.cost);
+  for (const m of list) m.run = m === LOOSE ? '—' : runOf(m);
+  // styles
+  const prod = new Map();
+  const P = nm => { if (!prod.has(nm)) prod.set(nm, { pid: prodIds.get(nm) ?? null, name: nm, recv_boxes: 0, recv_pairs: 0, left_boxes: 0, loose_left: 0, mixes: [] }); return prod.get(nm); };
+  for (const m of list) {
+    if (m === LOOSE) continue;
+    const tot = sumv(m.comp.values()) || 1;
+    for (const [nm, q] of m.comp) {
+      const p = P(nm), share = q / tot;
+      p.recv_boxes += m.recv_boxes * share; p.left_boxes += m.left_boxes * share; p.recv_pairs += q;
+      p.loose_left += m.loose_left * share;
+      if (share === 1) p.mixes.push(m);
+    }
+  }
+  for (const nm of byProduct.keys()) P(nm);
+  const styles = [...prod.values()].map(p => {
+    const s = byProduct.get(p.name) || { revenue: 0, cost: 0, qty: 0 };
+    const profit = s.revenue - s.cost;
+    return { ...p, mixes: undefined, mix_count: p.mixes.length, boxes_sold: prodBoxes.get(p.name) || 0, pairs_sold: s.qty, revenue: s.revenue, revenue_gnf: prodGnf.get(p.name) || 0,
+      cost: s.cost, profit, margin: s.revenue ? profit / s.revenue * 100 : null, pct: p.recv_pairs ? s.qty / p.recv_pairs * 100 : null };
+  }).sort((a, b) => b.revenue - a.revenue || b.left_boxes - a.left_boxes || (a.name < b.name ? -1 : 1));
+  // size runs
+  const runs = new Map();
+  for (const m of list) {
+    if (m === LOOSE && !m.sold_pairs && !m.cost) continue;
+    if (!runs.has(m.run)) runs.set(m.run, { run: m.run, mixes: 0, recv_boxes: 0, sold_boxes: 0, recv_pairs: 0, sold_pairs: 0, revenue: 0, cost: 0 });
+    const r = runs.get(m.run);
+    r.mixes += m === LOOSE ? 0 : 1; r.recv_boxes += m.recv_boxes; r.sold_boxes += m.sold_boxes; r.recv_pairs += m.recv_pairs; r.sold_pairs += m.sold_pairs; r.revenue += m.revenue; r.cost += m.cost;
+  }
+  const runRows = [...runs.values()].map(r => ({ ...r, profit: r.revenue - r.cost, margin: r.revenue ? (r.revenue - r.cost) / r.revenue * 100 : null, pct: r.recv_pairs ? r.sold_pairs / r.recv_pairs * 100 : null }))
+    .sort((a, b) => (a.run === '—') - (b.run === '—') || (num(a.run.split('–')[0]) ?? 999) - (num(b.run.split('–')[0]) ?? 999) || (a.run < b.run ? -1 : 1));
+  // the same style in several size runs
+  const pairs = [...prod.values()].filter(p => new Set(p.mixes.map(m => m.run)).size > 1).map(p => ({ name: p.name, pid: p.pid,
+    rows: p.mixes.map(m => ({ label: m.label, run: m.run, recv_boxes: m.recv_boxes, sold_boxes: m.sold_boxes, pct: m.recv_pairs ? m.sold_pairs / m.recv_pairs * 100 : null }))
+      .sort((a, b) => (num(a.run.split('–')[0]) ?? 999) - (num(b.run.split('–')[0]) ?? 999)) })).sort((a, b) => (a.name < b.name ? -1 : 1));
+  // sizes
+  const soldPairs = sumv([...sizeSold.values()]);
+  const sizes = [...new Set([...sizeRecv.keys(), ...sizeSold.keys()])].map(s => ({ size: s, recv: sizeRecv.get(s) || 0, sold: sizeSold.get(s) || 0 }))
+    .map(x => ({ ...x, pct: x.recv ? x.sold / x.recv * 100 : null, share: soldPairs ? x.sold / soldPairs * 100 : 0 }))
+    .sort((a, b) => (num(a.size) ?? 1e9) - (num(b.size) ?? 1e9) || (a.size < b.size ? -1 : 1));
+  const gp = revenue - cost;
+  return { start, end, revenue, cost, gross_profit: gp, margin: revenue ? gp / revenue * 100 : null, revenue_gnf: revenueGnf, gnf_per_usd: gnfPer,
+    boxes_sold: boxesSold, pairs_sold: sumv([...byProduct.values()].map(p => p.qty)), loose_pairs: loosePairs, size_pairs: soldPairs,
+    styles, runs: runRows, pairs, sizes };
+}

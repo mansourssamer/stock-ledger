@@ -43,7 +43,7 @@ function rowLabel(r, withMonth = false) {
 }
 
 export function reportsNav(cur) {
-  const items = [['reports', t('Overview')], ['daily', t('Daily report')], ['sales', t('Sales')], ['monthly', t('Monthly')], ['pnl', t('Profit & loss')],
+  const items = [['reports', t('Overview')], ['daily', t('Daily report')], ['sales', t('Sales')], ['monthly', t('Monthly')], ['styles', t('Styles and sizes')], ['pnl', t('Profit & loss')],
     ['cashflow', t('Cash flow')], ['costing', t('Costing')], ['balance', t('Balance sheet')]];
   return `<nav class="subnav">${items.map(([k, l]) => `<a href="#/${k}"${cur === k ? ' aria-current="page"' : ''}>${esc(l)}</a>`).join('')}</nav>`;
 }
@@ -295,7 +295,53 @@ function monthly(mRaw) {
     + reportsNav('monthly') + `<div class="inline"><a class="btn" href="#/monthly/${prev}">‹ ${esc(monthName(+prev.slice(0, 4), +prev.slice(5)))}</a>${next <= T.slice(0, 7) ? `<a class="btn" href="#/monthly/${next}">${esc(monthName(+next.slice(0, 4), +next.slice(5)))} ›</a>` : ''}</div>`
     + salesBody(rep, false) + shareBlock(salesText(rep, title), title);
 }
-export const REPORT_SCREENS = { reports: { render: overview }, pnl: { render: pnl }, cashflow: { render: cashflow }, costing: { render: costing }, balance: { render: balance },
+// ---------- styles and sizes ----------
+// What sold per style, per size run and per size, against what came in (R.styleSizeReport).
+let STY = null;
+const pctBar = v => `<div class="bar-track"><div class="bar-fill" style="width:${Math.max(0, Math.min(100, v || 0)).toFixed(1)}%"></div></div>`;
+const share = v => (v === null || v === undefined ? '—' : `${fmtNum(v, 0)} %`);
+const usd0 = v => { const n = Math.round(v || 0); return (n < 0 ? '−$' : '$') + fmtNum(Math.abs(n), 0); };
+function styles(...a) {
+  const [preset, s, e] = a[0] === 'custom' ? R.resolveRange('custom', a[1], a[2]) : R.resolveRange(a[0] || 'all');
+  const r = R.styleSizeReport(s, e);
+  STY = { r, name: `modeles-pointures-${preset === 'all' ? 'tout' : s + '-' + e}.csv` };
+  const fg = v => (r.gnf_per_usd ? `<span class="sub hide-sm">${esc(fmtMoney(v, 'GNF'))}</span>` : '');
+  const boxes = (sold, recv) => `<span class="sub">${esc(t('{s} / {r} boxes', { s: fmtNum(pyRound(sold, 1)), r: fmtNum(pyRound(recv, 1)) }))}</span>`;
+  const out = [header(t('Styles and sizes'), { sub: esc(preset === 'all' ? t('Since the start') : periodText(s, e)),
+    actions: `<button class="btn" onclick="window.print()">${esc(t('Print'))}</button><button class="btn" data-act="stylesCsv">${esc(t('Download CSV'))}</button>` }),
+    reportsNav('styles'), rangeBar('styles', preset, s, e)];
+  out.push(tiles([tile(t('Boxes sold'), esc(fmtNum(r.boxes_sold)), esc(t('{p} pairs', { p: fmtNum(r.pairs_sold) }))),
+    tile(t('Sales'), big(r.revenue), r.gnf_per_usd ? esc(fmtMoney(r.revenue_gnf, 'GNF')) : ''),
+    tile(t('Gross profit'), big(r.gross_profit), esc(pct(r.margin)), '', cls(r.gross_profit))]));
+  out.push(panel(t('By style'), table([{ h: t('Style') }, { h: t('Sold'), n: true }, { h: t('pairs'), n: true, cls: 'hide-sm' }, { h: t('Sales'), n: true }, { h: t('Profit'), n: true }, { h: t('In stock'), n: true, cls: 'hide-sm' }],
+    r.styles.map(x => ({ href: x.pid !== null ? `product/${x.pid}` : '', cls: x.pairs_sold ? '' : 'dim', cells: [esc(x.name),
+      `${esc(share(x.pct))}${boxes(x.boxes_sold, x.recv_boxes)}${pctBar(x.pct)}`, fmtNum(x.pairs_sold),
+      `${esc(usd0(x.revenue))}${fg(x.revenue_gnf)}`, `<span class="${cls(x.profit)}">${esc(usd0(x.profit))}</span><span class="sub">${esc(pct(x.margin))}</span>`,
+      `${fmtNum(pyRound(x.left_boxes, 1))}${x.loose_left ? `<span class="sub">+ ${fmtNum(pyRound(x.loose_left, 0))} ${esc(t('pairs'))}</span>` : ''}`] })),
+    { emptyText: t('No sales in this period.'), foot: [esc(t('Total')), '', fmtNum(r.pairs_sold), esc(usd0(r.revenue)), `${esc(usd0(r.gross_profit))}<span class="sub">${esc(pct(r.margin))}</span>`, fmtNum(pyRound(r.styles.reduce((t2, x) => t2 + x.left_boxes, 0), 0))] }),
+    { tight: true, actions: `<span class="sub">${esc(t('% of the pairs received that are sold'))}</span>` }));
+  out.push(panel(t('By size run'), table([{ h: t('Size run') }, { h: t('Mixes'), n: true, cls: 'hide-sm' }, { h: t('Sold'), n: true }, { h: t('pairs'), n: true, cls: 'hide-sm' }, { h: t('Sales'), n: true }, { h: t('Profit'), n: true }],
+    r.runs.map(x => ({ cells: [x.run === '—' ? esc(t('Loose pairs')) : `<b class="mono">${esc(x.run)}</b>`, x.run === '—' ? '' : fmtNum(x.mixes),
+      x.run === '—' ? `${fmtNum(x.sold_pairs)}<span class="sub">${esc(t('pairs'))}</span>` : `${esc(share(x.pct))}${boxes(x.sold_boxes, x.recv_boxes)}${pctBar(x.pct)}`, fmtNum(x.sold_pairs),
+      esc(usd0(x.revenue)), `<span class="${cls(x.profit)}">${esc(usd0(x.profit))}</span><span class="sub">${esc(pct(x.margin))}</span>`] })), { emptyText: '—' }), { tight: true }));
+  if (r.pairs.length) out.push(panel(t('Same style, different size runs'), table([{ h: t('Style') }, { h: t('Size run') }, { h: t('Sold'), n: true }],
+    r.pairs.flatMap(p => p.rows.map((x, i) => ({ href: p.pid !== null ? `product/${p.pid}` : '', cells: [i ? '' : esc(p.name), `<span class="mono">${esc(x.run)}</span><span class="sub">${esc(x.label)}</span>`,
+      `${esc(share(x.pct))}${boxes(x.sold_boxes, x.recv_boxes)}${pctBar(x.pct)}`] })))), { tight: true }));
+  out.push(panel(t('By size'), table([{ h: t('Size') }, { h: t('Pairs received'), n: true, cls: 'hide-sm' }, { h: t('Pairs sold'), n: true }, { h: t('% sold'), n: true }, { h: t('Share of pairs sold') }],
+    r.sizes.map(x => ({ cls: x.sold ? '' : 'dim', cells: [`<b class="mono">${esc(x.size)}</b>`, fmtNum(x.recv), fmtNum(x.sold), esc(share(x.pct)), `${esc(share(x.share))}${pctBar(x.share)}`] })), { emptyText: '—' }), { tight: true }));
+  out.push(`<p class="sub">${esc(t('Boxes are sold whole, so the sizes sold follow what each box holds. {n} pairs were sold one by one in this period.', { n: fmtNum(r.loose_pairs) }))}</p>`);
+  return out.join('');
+}
+function stylesCsv(r, name) {
+  const p2 = v => (v === null || v === undefined ? '' : pyRound(v, 2));
+  const rows = [['STYLES'], ['style', 'boxes_received', 'boxes_sold', 'pairs_received', 'pairs_sold', 'pct_sold', 'sales_usd', 'sales_gnf', 'cost_usd', 'gross_profit_usd', 'margin_pct', 'boxes_in_stock', 'loose_pairs_in_stock'],
+    ...r.styles.map(x => [x.name, p2(x.recv_boxes), p2(x.boxes_sold), x.recv_pairs, x.pairs_sold, p2(x.pct), p2(x.revenue), pyRound(x.revenue_gnf, 0), p2(x.cost), p2(x.profit), p2(x.margin), p2(x.left_boxes), p2(x.loose_left)]),
+    [], ['SIZE RUNS'], ['size_run', 'mixes', 'boxes_received', 'boxes_sold', 'pairs_received', 'pairs_sold', 'pct_sold', 'sales_usd', 'cost_usd', 'gross_profit_usd', 'margin_pct'],
+    ...r.runs.map(x => [x.run === '—' ? 'loose pairs' : x.run, x.mixes, x.recv_boxes, x.sold_boxes, x.recv_pairs, x.sold_pairs, p2(x.pct), p2(x.revenue), p2(x.cost), p2(x.profit), p2(x.margin)]),
+    [], ['SIZES'], ['size', 'pairs_received', 'pairs_sold', 'pct_sold', 'share_of_pairs_sold_pct'], ...r.sizes.map(x => [x.size, x.recv, x.sold, p2(x.pct), p2(x.share)])];
+  downloadText(name, '\ufeff' + rows.map(row => row.map(csvCell).join(',')).join('\r\n'));
+}
+export const REPORT_SCREENS = { styles: { render: styles }, reports: { render: overview }, pnl: { render: pnl }, cashflow: { render: cashflow }, costing: { render: costing }, balance: { render: balance },
   daily: { render: daily }, sales: { render: sales }, monthly: { render: monthly } };
 
 registerActions({
@@ -303,6 +349,7 @@ registerActions({
     text: t('For each purchase order flagged, the correction entries are replaced by one entry with the true total for pairs already sold, and boxes in stock get their true cost. Sales, payments and stock counts are not touched. Download a backup first if you want a copy of how things were.'),
     run: () => F.costCorrectionsFix(), done: m => { toast(m); schedule(); } }),
   salesCsv: () => { if (LAST) salesCsv(LAST.rep, LAST.name); },
+  stylesCsv: () => { if (STY) stylesCsv(STY.r, STY.name); },
   copyText: async (a) => {
     const pre = a.closest('.panel').querySelector('.copytext');
     try { await navigator.clipboard.writeText(pre.textContent); toast(t('Copied.')); } catch { toast(t('Select the text and copy it.')); }

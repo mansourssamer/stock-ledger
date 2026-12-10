@@ -55,7 +55,7 @@ export function route() {
 export const go = path => { location.hash = '#/' + path; };
 const BUY = ['po', 'supplier', 'suppliers', 'shipment', 'shipments', 'location', 'locations', 'unplaced', 'sizeruns', 'pricelist', 'buying', 'events', 'missed'];
 const CRM = ['crmcontacts', 'crmcontact', 'crmcustomers', 'announce', 'crmreport', 'zones', 'proformas'];
-const MONEY = ['account', 'expenses', 'partners', 'partner', 'currencies'], REPORTS = ['pnl', 'cashflow', 'costing', 'balance', 'daily', 'sales', 'monthly'];
+const MONEY = ['account', 'expenses', 'partners', 'partner', 'currencies'], REPORTS = ['pnl', 'cashflow', 'costing', 'balance', 'daily', 'sales', 'monthly', 'styles'];
 const sectionOf = name => (CRM.includes(name) ? 'crm' : BUY.includes(name) ? 'purchasing' : MONEY.includes(name) ? 'money' : REPORTS.includes(name) ? 'reports' : { order: 'orders', customer: 'customers', product: 'stock', mix: 'boxes', box: 'boxes', invoice: 'invoices' }[name] || name);
 
 // ---------- rendering ----------
