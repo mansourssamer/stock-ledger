@@ -602,7 +602,7 @@ export function styleSizeReport(start, end) {
   const mixes = new Map(), prodIds = new Map(), sizeRecv = new Map();
   const mixOf = (po, label) => {
     const k = kOf(po, label);
-    if (!mixes.has(k)) mixes.set(k, { po, label, recv_boxes: 0, left_boxes: 0, recv_pairs: 0, loose_left: 0, comp: new Map(), sizes: new Set(), sold_boxes: 0, sold_pairs: 0, revenue: 0, revenue_gnf: 0, cost: 0 });
+    if (!mixes.has(k)) mixes.set(k, { po, label, recv_boxes: 0, left_boxes: 0, recv_pairs: 0, loose_left: 0, comp: new Map(), sizes: new Set(), size_sold: new Map(), sold_boxes: 0, sold_pairs: 0, revenue: 0, revenue_gnf: 0, cost: 0 });
     return mixes.get(k);
   };
   for (const r of all(`SELECT source_po_id as po, source_label as label, COUNT(*) as n, SUM(CASE WHEN status = 'in_stock' THEN 1 ELSE 0 END) as left_n FROM boxes GROUP BY source_po_id, source_label`)) {
@@ -633,7 +633,7 @@ export function styleSizeReport(start, end) {
       boxesSold += line.qty_boxes; revenueGnf += lineGnf;
       for (const a of all(`SELECT box_id FROM order_box_allocations WHERE order_box_line_id = ? ORDER BY id`, [line.id])) {
         for (const it of all(`SELECT bi.qty, bi.unit_cost, v.size FROM box_items bi JOIN variants v ON v.id = bi.variant_id WHERE bi.box_id = ? ORDER BY bi.id`, [a.box_id])) {
-          m.cost += it.qty * it.unit_cost; m.sold_pairs += it.qty; madd(sizeSold, String(it.size), it.qty);
+          m.cost += it.qty * it.unit_cost; m.sold_pairs += it.qty; madd(sizeSold, String(it.size), it.qty); madd(m.size_sold, String(it.size), it.qty);
         }
       }
       const ret = one(`SELECT COALESCE(SUM(qty), 0) as q, COALESCE(SUM(cost_usd), 0) as c FROM return_items WHERE order_box_line_id = ?`, [line.id]);
@@ -648,7 +648,7 @@ export function styleSizeReport(start, end) {
       const unit = it.unit_cost_usd !== null ? it.unit_cost_usd : loosePairCostUsd(it.variant_id, it.cost_price);
       const gnf = inGnf(it.qty * it.unit_price, o.cur, o.fx);
       m.revenue += it.qty * it.unit_price * o.fx; m.revenue_gnf += gnf; m.cost += it.qty * unit; m.sold_pairs += it.qty;
-      madd(sizeSold, String(it.size), it.qty); madd(prodGnf, it.product_name, gnf);
+      madd(sizeSold, String(it.size), it.qty); madd(m.size_sold, String(it.size), it.qty); madd(prodGnf, it.product_name, gnf);
       loosePairs += it.qty; revenueGnf += gnf;
     }
   }
@@ -662,7 +662,7 @@ export function styleSizeReport(start, end) {
     if (r.order_box_line_id) {
       const m = mixOf(r.source_po_id, r.source_label);
       m.revenue -= refund; m.cost -= back; m.revenue_gnf -= gnf; m.sold_boxes -= r.qty; boxesSold -= r.qty;
-      for (const [s, q] of perBox(m)) { madd(sizeSold, s, -r.qty * q); m.sold_pairs -= r.qty * q; }
+      for (const [s, q] of perBox(m)) { madd(sizeSold, s, -r.qty * q); madd(m.size_sold, s, -r.qty * q); m.sold_pairs -= r.qty * q; }
       const tot = sumv(m.comp.values()) || 1;
       for (const [nm, q] of m.comp) { madd(prodBoxes, nm, -r.qty * q / tot); madd(prodGnf, nm, -gnf * q / tot); }
     } else {
@@ -702,7 +702,12 @@ export function styleSizeReport(start, end) {
   const styles = [...prod.values()].map(p => {
     const s = byProduct.get(p.name) || { revenue: 0, cost: 0, qty: 0 };
     const profit = s.revenue - s.cost;
-    return { ...p, mixes: undefined, mix_count: p.mixes.length, boxes_sold: prodBoxes.get(p.name) || 0, pairs_sold: s.qty, revenue: s.revenue, revenue_gnf: prodGnf.get(p.name) || 0,
+    const mix_rows = p.mixes.map(m => ({ label: m.label, run: m.run, recv_boxes: m.recv_boxes, sold_boxes: m.sold_boxes, recv_pairs: m.recv_pairs, sold_pairs: m.sold_pairs,
+      revenue: m.revenue, revenue_gnf: m.revenue_gnf, cost: m.cost, profit: m.revenue - m.cost, margin: m.revenue ? (m.revenue - m.cost) / m.revenue * 100 : null,
+      left_boxes: m.left_boxes, loose_left: m.loose_left, pct: m.recv_pairs ? m.sold_pairs / m.recv_pairs * 100 : null,
+      sizes: [...m.size_sold].filter(([, q]) => q).sort((a, b) => (num(a[0]) ?? 1e9) - (num(b[0]) ?? 1e9)) }))
+      .sort((a, b) => (num(a.run.split('–')[0]) ?? 999) - (num(b.run.split('–')[0]) ?? 999));
+    return { ...p, mixes: undefined, mix_count: p.mixes.length, mix_rows, boxes_sold: prodBoxes.get(p.name) || 0, pairs_sold: s.qty, revenue: s.revenue, revenue_gnf: prodGnf.get(p.name) || 0,
       cost: s.cost, profit, margin: s.revenue ? profit / s.revenue * 100 : null, pct: p.recv_pairs ? s.qty / p.recv_pairs * 100 : null };
   }).sort((a, b) => b.revenue - a.revenue || b.left_boxes - a.left_boxes || (a.name < b.name ? -1 : 1));
   // size runs

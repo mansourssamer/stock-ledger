@@ -134,6 +134,6 @@ export const FR_MONEY = {
   'Styles and sizes': 'Modèles et pointures', 'Since the start': 'Depuis le début', '{s} / {r} boxes': '{s} / {r} cartons', 'Boxes sold': 'Cartons vendus',
   '{p} pairs': '{p} paires', 'By style': 'Par modèle', '% of the pairs received that are sold': '% des paires reçues qui sont vendues', 'By size run': 'Par série de pointures',
   'Mixes': 'Assortiments', 'Same style, different size runs': 'Même modèle, séries différentes', 'By size': 'Par pointure', 'Pairs received': 'Paires reçues',
-  'Pairs sold': 'Paires vendues', '% sold': '% vendu', 'Share of pairs sold': 'Part des paires vendues',
+  'Pairs sold': 'Paires vendues', '% sold': '% vendu', 'Share of pairs sold': 'Part des paires vendues', 'Total {s}': 'Total {s}', '% of the pairs received that are sold · pairs sold per size under each row': '% des paires reçues qui sont vendues · paires vendues par pointure sous chaque ligne',
   'Boxes are sold whole, so the sizes sold follow what each box holds. {n} pairs were sold one by one in this period.': 'Les cartons se vendent entiers : les pointures vendues suivent le contenu des cartons. {n} paires ont été vendues à l’unité sur cette période.'
 };

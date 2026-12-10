@@ -313,20 +313,28 @@ function styles(...a) {
   out.push(tiles([tile(t('Boxes sold'), esc(fmtNum(r.boxes_sold)), esc(t('{p} pairs', { p: fmtNum(r.pairs_sold) }))),
     tile(t('Sales'), big(r.revenue), r.gnf_per_usd ? esc(fmtMoney(r.revenue_gnf, 'GNF')) : ''),
     tile(t('Gross profit'), big(r.gross_profit), esc(pct(r.margin)), '', cls(r.gross_profit))]));
-  out.push(panel(t('By style'), table([{ h: t('Style') }, { h: t('Sold'), n: true }, { h: t('pairs'), n: true, cls: 'hide-sm' }, { h: t('Sales'), n: true }, { h: t('Profit'), n: true }, { h: t('In stock'), n: true, cls: 'hide-sm' }],
-    r.styles.map(x => ({ href: x.pid !== null ? `product/${x.pid}` : '', cls: x.pairs_sold ? '' : 'dim', cells: [esc(x.name),
-      `${esc(share(x.pct))}${boxes(x.boxes_sold, x.recv_boxes)}${pctBar(x.pct)}`, fmtNum(x.pairs_sold),
-      `${esc(usd0(x.revenue))}${fg(x.revenue_gnf)}`, `<span class="${cls(x.profit)}">${esc(usd0(x.profit))}</span><span class="sub">${esc(pct(x.margin))}</span>`,
-      `${fmtNum(pyRound(x.left_boxes, 1))}${x.loose_left ? `<span class="sub">+ ${fmtNum(pyRound(x.loose_left, 0))} ${esc(t('pairs'))}</span>` : ''}`] })),
-    { emptyText: t('No sales in this period.'), foot: [esc(t('Total')), '', fmtNum(r.pairs_sold), esc(usd0(r.revenue)), `${esc(usd0(r.gross_profit))}<span class="sub">${esc(pct(r.margin))}</span>`, fmtNum(pyRound(r.styles.reduce((t2, x) => t2 + x.left_boxes, 0), 0))] }),
-    { tight: true, actions: `<span class="sub">${esc(t('% of the pairs received that are sold'))}</span>` }));
+  // one row per style and size run; a total line for a style in several size runs
+  const sizesLine = sz => (sz && sz.length ? `<span class="sub">${esc(sz.map(([k, q]) => `${k}: ${fmtNum(q)}`).join(' · '))}</span>` : '');
+  const rowOf = (name, x, extra = {}) => ({ ...extra, cells: [name,
+    `${esc(share(x.pct))}${boxes(x.sold_boxes ?? x.boxes_sold, x.recv_boxes)}${pctBar(x.pct)}`, fmtNum(x.sold_pairs ?? x.pairs_sold),
+    `${esc(usd0(x.revenue))}${fg(x.revenue_gnf)}`, `<span class="${cls(x.profit)}">${esc(usd0(x.profit))}</span><span class="sub">${esc(pct(x.margin))}</span>`,
+    `${fmtNum(pyRound(x.left_boxes, 1))}${x.loose_left ? `<span class="sub">+ ${fmtNum(pyRound(x.loose_left, 0))} ${esc(t('pairs'))}</span>` : ''}`] });
+  const styleRows = r.styles.flatMap(x => {
+    const href = x.pid !== null ? `product/${x.pid}` : '', dim = x.pairs_sold ? '' : 'dim';
+    if (x.mix_rows.length <= 1) {
+      const m = x.mix_rows[0];
+      return [rowOf(`${esc(x.name)}${m ? ` <span class="mono">· ${esc(m.run)}</span>` : ''}${sizesLine(m && m.sizes)}`, x, { href, cls: dim })];
+    }
+    return [...x.mix_rows.map(m => rowOf(`${esc(x.name)} <span class="mono">· ${esc(m.run)}</span>${sizesLine(m.sizes)}`, m, { href, cls: m.sold_pairs ? '' : 'dim' })),
+      rowOf(`<b>${esc(t('Total {s}', { s: x.name }))}</b>`, x, { href, cls: 'subtot' })];
+  });
+  out.push(panel(t('By style'), table([{ h: t('Style'), cls: 'wrapsub' }, { h: t('Sold'), n: true }, { h: t('pairs'), n: true, cls: 'hide-sm' }, { h: t('Sales'), n: true }, { h: t('Profit'), n: true }, { h: t('In stock'), n: true, cls: 'hide-sm' }],
+    styleRows, { emptyText: t('No sales in this period.'), foot: [esc(t('Total')), '', fmtNum(r.pairs_sold), esc(usd0(r.revenue)), `${esc(usd0(r.gross_profit))}<span class="sub">${esc(pct(r.margin))}</span>`, fmtNum(pyRound(r.styles.reduce((t2, x) => t2 + x.left_boxes, 0), 0))] }),
+    { tight: true, actions: `<span class="sub">${esc(t('% of the pairs received that are sold · pairs sold per size under each row'))}</span>` }));
   out.push(panel(t('By size run'), table([{ h: t('Size run') }, { h: t('Mixes'), n: true, cls: 'hide-sm' }, { h: t('Sold'), n: true }, { h: t('pairs'), n: true, cls: 'hide-sm' }, { h: t('Sales'), n: true }, { h: t('Profit'), n: true }],
     r.runs.map(x => ({ cells: [x.run === '—' ? esc(t('Loose pairs')) : `<b class="mono">${esc(x.run)}</b>`, x.run === '—' ? '' : fmtNum(x.mixes),
       x.run === '—' ? `${fmtNum(x.sold_pairs)}<span class="sub">${esc(t('pairs'))}</span>` : `${esc(share(x.pct))}${boxes(x.sold_boxes, x.recv_boxes)}${pctBar(x.pct)}`, fmtNum(x.sold_pairs),
       esc(usd0(x.revenue)), `<span class="${cls(x.profit)}">${esc(usd0(x.profit))}</span><span class="sub">${esc(pct(x.margin))}</span>`] })), { emptyText: '—' }), { tight: true }));
-  if (r.pairs.length) out.push(panel(t('Same style, different size runs'), table([{ h: t('Style') }, { h: t('Size run') }, { h: t('Sold'), n: true }],
-    r.pairs.flatMap(p => p.rows.map((x, i) => ({ href: p.pid !== null ? `product/${p.pid}` : '', cells: [i ? '' : esc(p.name), `<span class="mono">${esc(x.run)}</span><span class="sub">${esc(x.label)}</span>`,
-      `${esc(share(x.pct))}${boxes(x.sold_boxes, x.recv_boxes)}${pctBar(x.pct)}`] })))), { tight: true }));
   out.push(panel(t('By size'), table([{ h: t('Size') }, { h: t('Pairs received'), n: true, cls: 'hide-sm' }, { h: t('Pairs sold'), n: true }, { h: t('% sold'), n: true }, { h: t('Share of pairs sold') }],
     r.sizes.map(x => ({ cls: x.sold ? '' : 'dim', cells: [`<b class="mono">${esc(x.size)}</b>`, fmtNum(x.recv), fmtNum(x.sold), esc(share(x.pct)), `${esc(share(x.share))}${pctBar(x.share)}`] })), { emptyText: '—' }), { tight: true }));
   out.push(`<p class="sub">${esc(t('Boxes are sold whole, so the sizes sold follow what each box holds. {n} pairs were sold one by one in this period.', { n: fmtNum(r.loose_pairs) }))}</p>`);
@@ -334,8 +342,8 @@ function styles(...a) {
 }
 function stylesCsv(r, name) {
   const p2 = v => (v === null || v === undefined ? '' : pyRound(v, 2));
-  const rows = [['STYLES'], ['style', 'boxes_received', 'boxes_sold', 'pairs_received', 'pairs_sold', 'pct_sold', 'sales_usd', 'sales_gnf', 'cost_usd', 'gross_profit_usd', 'margin_pct', 'boxes_in_stock', 'loose_pairs_in_stock'],
-    ...r.styles.map(x => [x.name, p2(x.recv_boxes), p2(x.boxes_sold), x.recv_pairs, x.pairs_sold, p2(x.pct), p2(x.revenue), pyRound(x.revenue_gnf, 0), p2(x.cost), p2(x.profit), p2(x.margin), p2(x.left_boxes), p2(x.loose_left)]),
+  const rows = [['STYLES'], ['style', 'size_run', 'boxes_received', 'boxes_sold', 'pairs_received', 'pairs_sold', 'pct_sold', 'sales_usd', 'sales_gnf', 'cost_usd', 'gross_profit_usd', 'margin_pct', 'boxes_in_stock', 'loose_pairs_in_stock', 'pairs_sold_by_size'],
+    ...r.styles.flatMap(x => (x.mix_rows.length ? x.mix_rows : [null]).map(m => { const y = m || x; return [x.name, m ? m.run : '', p2(y.recv_boxes), p2(m ? m.sold_boxes : x.boxes_sold), y.recv_pairs, m ? m.sold_pairs : x.pairs_sold, p2(y.pct), p2(y.revenue), pyRound(y.revenue_gnf, 0), p2(y.cost), p2(y.profit), p2(y.margin), p2(y.left_boxes), p2(y.loose_left), m ? m.sizes.map(([k, q]) => `${k}:${q}`).join(' ') : '']; })),
     [], ['SIZE RUNS'], ['size_run', 'mixes', 'boxes_received', 'boxes_sold', 'pairs_received', 'pairs_sold', 'pct_sold', 'sales_usd', 'cost_usd', 'gross_profit_usd', 'margin_pct'],
     ...r.runs.map(x => [x.run === '—' ? 'loose pairs' : x.run, x.mixes, x.recv_boxes, x.sold_boxes, x.recv_pairs, x.sold_pairs, p2(x.pct), p2(x.revenue), p2(x.cost), p2(x.profit), p2(x.margin)]),
     [], ['SIZES'], ['size', 'pairs_received', 'pairs_sold', 'pct_sold', 'share_of_pairs_sold_pct'], ...r.sizes.map(x => [x.size, x.recv, x.sold, p2(x.pct), p2(x.share)])];

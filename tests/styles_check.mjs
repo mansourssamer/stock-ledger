@@ -31,6 +31,11 @@ for (const [s, e] of [['2000-01-01', '2026-12-31'], ['2026-11-01', '2026-11-30']
   expect(sold === r.boxes_sold, `${s}→${e}: boxes sold = boxes handed out (${sold})`);
 }
 const r = R.styleSizeReport('2000-01-01', '2026-12-31');
+{ const multi = r.styles.filter(x => x.mix_rows.length > 1), unknown = (r.runs.find(x => x.run === '—') || { sold_pairs: 0 }).sold_pairs;
+  const gap = sum(multi, x => x.pairs_sold - sum(x.mix_rows, m => m.sold_pairs));
+  expect(multi.every(x => sum(x.mix_rows, m => sum(m.sizes, ([, q]) => q)) === sum(x.mix_rows, m => m.sold_pairs)) && gap >= 0 && gap <= unknown,
+    `styles in several size runs: rows and their sizes add up to the style (${gap} loose pair(s) from an unknown box counted in the total only)`); }
+console.log('NB', JSON.stringify(r.styles.find(x => /New Balance/.test(x.name)).mix_rows.map(m => [m.run, m.sold_boxes, m.recv_boxes, Math.round(m.revenue), Math.round(m.profit), m.sizes])));
 expect(sum(r.sizes, x => x.recv) === L.val(`SELECT SUM(qty) FROM box_items`), `pairs received by size = all pairs that came in (${sum(r.sizes, x => x.recv)})`);
 expect(near(sum(r.styles, x => x.recv_boxes), L.val(`SELECT COUNT(*) FROM boxes`), 1e-6) && near(sum(r.styles, x => x.left_boxes), L.val(`SELECT COUNT(*) FROM boxes WHERE status='in_stock'`), 1e-6), 'boxes received and in stock add up');
 fs.writeFileSync(process.argv[3] || '/dev/null', JSON.stringify(r, null, 1));
