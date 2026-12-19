@@ -43,7 +43,10 @@ export function expensesPage() {
   const expenses = all(`SELECT e.*, (SELECT a.name FROM cash_transactions t JOIN cash_accounts a ON a.id = t.account_id WHERE t.ref_type = 'expense' AND t.ref_id = e.id LIMIT 1) as account_name,
                           (SELECT p.name FROM partner_ledger pl JOIN partners p ON p.id = pl.partner_id WHERE pl.ref_type = 'expense' AND pl.ref_id = e.id AND pl.method = 'direct' LIMIT 1) as partner_name
                         FROM expenses e ORDER BY e.expense_date DESC, e.id DESC`);
-  return { expenses, total: expenses.reduce((s, r) => s + r.amount * (r.fx_rate_to_usd || 1), 0) };
+  for (const e of expenses) e.paid = !!(e.account_name || e.partner_name);
+  const unpaid = expenses.filter(e => !e.paid);
+  return { expenses, total: expenses.reduce((s, r) => s + r.amount * (r.fx_rate_to_usd || 1), 0),
+    to_pay: unpaid.reduce((s, r) => s + r.amount * (r.fx_rate_to_usd || 1), 0), to_pay_count: unpaid.length };
 }
 export function currenciesPage() {
   const rates = all(`SELECT c.code, c.name, c.symbol, c.decimals, c.is_base,

@@ -9,6 +9,7 @@ import * as store from './store.js';
 import { t, lang, setLang } from './i18n.js';
 import { $, esc, CUR } from './util.js';
 import { SCREENS } from './screens.js';
+import { ensureRecurring } from './moneypages.js';
 import { clearMemo } from './queries.js';
 import { ACTIONS, registerActions } from './actions.js';
 
@@ -110,6 +111,7 @@ function render() {
   }
   keepFocus(root, () => { root.innerHTML = shell(content); });
   if (scr.mount && S.ready) scr.mount(...r.args);
+  if (S.ready) setTimeout(ensureRecurring, 0);   // records recurring expenses that fell due (to pay)
   if (S.ready && !window.__firstPaint) { window.__firstPaint = 1; mark('painted'); }
 }
 

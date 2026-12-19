@@ -157,7 +157,8 @@ function balance() {
   const assets = [pl(t('Money in your accounts'), fp.cash), pl(t('Customers owe (invoiced)'), fp.receivables), ...(fp.unbilled > 0.004 ? [pl(t('Delivered, not invoiced yet'), fp.unbilled)] : []),
     pl(t('Stock at landed cost'), fp.inventory), ...(fp.advances > 0.004 ? [pl(t('Paid to suppliers ahead of goods'), fp.advances)] : []),
     ...(Math.abs(fp.unlinked_paid) > 0.004 ? [pl(t('Supplier payments not linked to a purchase order'), fp.unlinked_paid)] : []), pl(t('Total assets'), fp.total_assets, { tot: 1 })].join('');
-  const liab = [pl(t('Owed to suppliers'), fp.payables), pl(t('Owed to partners (loans)'), fp.partner_loans), ...(fp.customer_credits > 0.004 ? [pl(t('Customers in credit'), fp.customer_credits)] : []),
+  const liab = [pl(t('Owed to suppliers'), fp.payables), pl(t('Owed to partners (loans)'), fp.partner_loans),
+    ...(fp.expenses_to_pay > 0.004 ? [pl(t('Expenses to pay'), fp.expenses_to_pay)] : []), ...(fp.customer_credits > 0.004 ? [pl(t('Customers in credit'), fp.customer_credits)] : []),
     pl(t('Total liabilities'), fp.total_liabilities, { tot: 1 }), pl(t('Net worth'), fp.net_assets, { tot: 1 })].join('');
   const eq = fp.equity_items.filter(([, v]) => Math.abs(v) >= 0.005).map(([l, v]) => pl(t(l), v, { sub: 1 })).join('') + pl(t('Equity'), fp.equity, { tot: 1 });
   const ok = Math.abs(fp.difference) < 0.01;

@@ -5,7 +5,7 @@ import { all, one, val, run, ins } from '../localdb.js';
 import * as Q from '../queries.js';
 import { t } from '../i18n.js';
 import { fmtMoney, fmtUsd, pyRound } from '../util.js';
-import { refuse, today, asId } from './common.js';
+import { refuse, today, asId, formDay } from './common.js';
 import { postCashTransaction } from './money.js';
 import { recostPoBoxes } from './costs.js';
 import { settlementFrom, markSettled, settlementResult, exchangePhrase, recordDirectPartnerPayment, parsePaidFrom } from './purchasing.js';
@@ -388,13 +388,36 @@ function paidFromName(pf) {
   if (kind === 'account') { const r = one(`SELECT name FROM cash_accounts WHERE id = ?`, [ident]); return r ? r.name : t('the old account'); }
   return t('nowhere');
 }
+// The day an expense was paid (its account movement, or the partner's direct payment), or null.
+export function expensePaidOn(id) {
+  const tx = one(`SELECT occurred_on FROM cash_transactions WHERE ref_type = 'expense' AND ref_id = ? ORDER BY id LIMIT 1`, [id]);
+  if (tx) return String(tx.occurred_on).slice(0, 10);
+  const pl = one(`SELECT occurred_on FROM partner_ledger WHERE ref_type = 'expense' AND ref_id = ? AND method = 'direct' ORDER BY id LIMIT 1`, [id]);
+  return pl ? String(pl.occurred_on).slice(0, 10) : null;
+}
+// Pays an expense recorded as "to pay": from an account or a partner's pocket, on the day it is really paid.
+export function expensePay(id, f) {
+  const e = one(`SELECT * FROM expenses WHERE id = ?`, [id]);
+  if (!e) refuse('That expense no longer exists.');
+  if (expensePaidFrom(id)) refuse('This expense is already paid. Nothing was changed.');
+  const paidFrom = String(f.paid_from || '');
+  if (!paidFrom) refuse('Choose the account (or the partner) it is paid from.');
+  const [day, dErr] = formDay(f.paid_on);
+  if (dErr) refuse('{e} Nothing was changed.', { e: dErr });
+  const err = paymentCheck(paidFrom, e.currency_code, day);
+  if (err) refuse('{e} Nothing was changed.', { e: err });
+  const label = e.category + (e.description ? ` — ${e.description}` : '');
+  return t('Expense paid.') + postExpensePayment(id, paidFrom, e.amount, e.currency_code, e.fx_rate_to_usd || 1, day, label);
+}
 export function expenseEdit(id, f) {
   const e = one(`SELECT * FROM expenses WHERE id = ?`, [id]);
   if (!e) refuse('That expense no longer exists.');
   const current = expensePaidFrom(id);
+  // Paid on its own day (as before): the payment follows the expense's day. Paid later (Pay): it keeps that day.
+  const paidOn0 = expensePaidOn(id), paidOn = paidOn0 && paidOn0 !== String(e.expense_date).slice(0, 10) ? paidOn0 : null;
   const [v, err0] = expenseValues(f, e);
   const paidFrom = f.paid_from !== undefined ? f.paid_from : current;
-  const err = err0 || paymentCheck(paidFrom, v ? v.currency : 'USD', v ? v.day : null);
+  const err = err0 || paymentCheck(paidFrom, v ? v.currency : 'USD', v ? (current && paidFrom && paidOn ? paidOn : v.day) : null);
   if (err) refuse('{e} Nothing was changed.', { e: err });
   const dayChanged = v.day !== String(e.expense_date).slice(0, 10);
   const moneyChanged = paidFrom !== current || Math.abs(v.amount - e.amount) > 1e-9 || v.currency !== e.currency_code || dayChanged;
@@ -405,7 +428,8 @@ export function expenseEdit(id, f) {
   if (moneyChanged) {
     run(`DELETE FROM partner_ledger WHERE ref_type = 'expense' AND ref_id = ? AND method = 'direct'`, [id]);
     run(`DELETE FROM cash_transactions WHERE ref_type = 'expense' AND ref_id = ?`, [id]);
-    msg += postExpensePayment(id, paidFrom, v.amount, v.currency, fx, v.day, v.label);
+    const payDay = (current && paidFrom && paidOn) ? paidOn : v.day;
+    msg += postExpensePayment(id, paidFrom, v.amount, v.currency, fx, payDay, v.label);
     if (current && paidFrom !== current) msg += ' ' + t('Put back into {x}.', { x: paidFromName(current) });
   } else {
     run(`UPDATE cash_transactions SET description = ? WHERE ref_type = 'expense' AND ref_id = ?`, [v.label, id]);

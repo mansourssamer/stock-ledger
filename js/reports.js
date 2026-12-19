@@ -279,7 +279,7 @@ function poPaidUsd(poId) {
 }
 export const EQUITY_LABELS = ['Money in your accounts when you started (opening balances)', 'Stock entered by hand (opening stock and adjustments)', 'Manual account adjustments',
   'Net profit to date', 'Profit shared out to partners', 'Exchange differences — rate movements on money and debts in GNF/CNY (no money exchanged)',
-  'Expenses recorded without an account or partner paying them', 'Customer payments not put in any account', 'Money received linked to a sale that was deleted',
+  'Customer payments not put in any account', 'Money received linked to a sale that was deleted',
   'Rounding of per-pair landed costs (fractions of a cent)'];
 export function financialPosition() {
   const rates = new Map();
@@ -372,12 +372,13 @@ export function financialPosition() {
                                 AND NOT EXISTS (SELECT 1 FROM partner_ledger pl WHERE pl.ref_type = 'expense' AND pl.ref_id = e.id)`) || 0;
   const revaluation = (cashNow - cashBooked) + (custNow - custBooked) - (loansNow - loansBooked);
   const totalAssets = cashNow + receivables + unbilled + inventory + advances + unlinkedPaid;
-  const totalLiabilities = payables + loansNow + credits;
-  const vals = [capital, handStock, adjustments, profit, -distributed, revaluation, unpaidExpenses, -notInAccount, unlinkedReceived, rounding];
+  // Expenses recorded "to pay" (no account or partner has paid them yet) are a debt of the business.
+  const totalLiabilities = payables + loansNow + credits + unpaidExpenses;
+  const vals = [capital, handStock, adjustments, profit, -distributed, revaluation, -notInAccount, unlinkedReceived, rounding];
   const equityItems = EQUITY_LABELS.map((l, i) => [l, vals[i]]);
   const equity = vals.reduce((s, v) => s + v, 0);
   return { accounts, cash: cashNow, capital, adjustments, receivables, unbilled, customer_credits: credits, not_in_account: notInAccount,
-    unlinked_received: unlinkedReceived, payables, advances, unlinked_paid: unlinkedPaid, po_rows: poRows, inventory, hand_stock: handStock,
+    unlinked_received: unlinkedReceived, payables, expenses_to_pay: unpaidExpenses, advances, unlinked_paid: unlinkedPaid, po_rows: poRows, inventory, hand_stock: handStock,
     partner_list: partnerList, partner_loans: loansNow, total_assets: totalAssets, total_liabilities: totalLiabilities, net_assets: totalAssets - totalLiabilities,
     equity_items: equityItems, equity, profit, distributed, difference: totalAssets - totalLiabilities - equity, missing_rates: [...missing].sort() };
 }

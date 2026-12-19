@@ -3,6 +3,8 @@ import { all, one } from './localdb.js';
 import * as Q from './queries.js';
 import * as F from './ops/finance.js';
 import * as D from './moneydata.js';
+import * as RC from './ops/recurring.js';
+import { change } from './store.js';
 import { asId } from './ops/common.js';
 import { t, plural } from './i18n.js';
 import { esc, fmtMoney, fmtUsd, fmtNum, fmtDate, fmtShort, today } from './util.js';
@@ -61,16 +63,42 @@ function account(aidRaw) {
 }
 
 // ---------- expenses ----------
+const UIX = { show: '' };
+const everyText = r => (r.every === 'week' ? t('Every week') : t('Every month, on the {d}', { d: r.day }));
+function nextDue(r) { const d = RC.dueDays(r, r.through || '', '9999-12-31'); return d.length ? d[0] : null; }
 function expenses() {
-  const p = D.expensesPage();
-  return header(t('Expenses'), { sub: esc(t('{n} expenses · {a} in total', { n: p.expenses.length, a: fmtUsd(p.total) })),
-    actions: `<button class="btn primary" data-act="newExpense">+ ${esc(t('New expense'))}</button><button class="btn" data-act="expCsv">${esc(t('Download CSV'))}</button>` }) + moneyNav('expenses')
+  const p = D.expensesPage(), rec = RC.recurringList(), pend = RC.recurringPending();
+  const list = UIX.show === 'topay' ? p.expenses.filter(e => !e.paid) : p.expenses;
+  const seg = [['', t('All')], ['topay', t('To pay')]].map(([k, l]) => `<button type="button" data-act="expShow" data-v="${k}" aria-pressed="${UIX.show === k}">${esc(l)}${k === 'topay' && p.to_pay_count ? ` (${p.to_pay_count})` : ''}</button>`).join('');
+  const blocked = pend.filter(x => x.blocked);
+  return header(t('Expenses'), { sub: esc(t('{n} expenses · {a} in total', { n: p.expenses.length, a: fmtUsd(p.total) })) + (p.to_pay_count ? ` · <b class="neg">${esc(t('{a} to pay', { a: fmtUsd(p.to_pay) }))}</b>` : ''),
+    actions: `<button class="btn primary" data-act="newExpense">+ ${esc(t('New expense'))}</button><button class="btn" data-act="newRecurring">+ ${esc(t('Recurring expense'))}</button><button class="btn" data-act="expCsv">${esc(t('Download CSV'))}</button>` }) + moneyNav('expenses')
+    + blocked.map(x => `<div class="callout bad">${esc(t('“{c}” is due on {d} but there is no {cur} rate for that day yet — set it on the Currencies page and it will be recorded.', { c: x.r.category, d: fmtDate(x.blocked), cur: x.r.currency_code }))} <a href="#/currencies">${esc(t('Currencies'))}</a></div>`).join('')
+    + `<div class="inline"><div class="seg">${seg}</div></div>`
     + panel('', table([{ h: t('Date') }, { h: t('Category') }, { h: t('Amount'), n: true }, { h: t('Paid from'), cls: 'hide-sm' }, { h: '' }],
-      p.expenses.map(e => ({ cells: [esc(fmtDate(e.expense_date)), `<b>${esc(e.category)}</b>${e.description ? `<span class="sub">${esc(e.description)}</span>` : ''}`,
+      list.map(e => ({ cells: [esc(fmtDate(e.expense_date)), `<b>${esc(e.category)}</b>${e.description ? `<span class="sub">${esc(e.description)}</span>` : ''}${RC.isRecurringExpenseId(e.id) ? `<span class="sub">${esc(t('Recurring'))}</span>` : ''}`,
         esc(fmtMoney(e.amount, e.currency_code)) + (e.currency_code !== 'USD' ? `<span class="sub">${esc(fmtUsd(e.amount * (e.fx_rate_to_usd || 1)))}</span>` : ''),
-        esc(e.account_name || (e.partner_name ? t('{p} (paid directly)', { p: e.partner_name }) : '—')),
-        `<div class="rowacts"><button class="btn sm" data-act="editExpense" data-id="${esc(e.id)}">${esc(t('Edit'))}</button><button class="btn sm danger" data-act="delExpense" data-id="${esc(e.id)}">✕</button></div>`] })),
-      { emptyText: t('No expenses yet.') }), { tight: true });
+        e.paid ? esc(e.account_name || t('{p} (paid directly)', { p: e.partner_name })) : pill(t('To pay'), 'warn'),
+        `<div class="rowacts">${e.paid ? '' : `<button class="btn sm primary" data-act="payExpense" data-id="${esc(e.id)}">${esc(t('Pay'))}</button>`}<button class="btn sm" data-act="editExpense" data-id="${esc(e.id)}">${esc(t('Edit'))}</button><button class="btn sm danger" data-act="delExpense" data-id="${esc(e.id)}">✕</button></div>`] })),
+      { emptyText: UIX.show === 'topay' ? t('Nothing to pay.') : t('No expenses yet.') }), { tight: true })
+    + panel(t('Recurring expenses'), table([{ h: t('Category') }, { h: t('Amount'), n: true }, { h: t('When'), cls: 'hide-sm' }, { h: t('Next'), cls: 'hide-sm' }, { h: '' }],
+      rec.map(r => ({ cls: r.paused ? 'dim' : '', cells: [`<b>${esc(r.category)}</b>${r.description ? `<span class="sub">${esc(r.description)}</span>` : ''}`,
+        esc(fmtMoney(r.amount, r.currency_code)), esc(everyText(r)) + (r.end ? `<span class="sub">${esc(t('until {d}', { d: fmtDate(r.end) }))}</span>` : ''),
+        r.paused ? esc(t('Paused')) : (nextDue(r) ? esc(fmtDate(nextDue(r))) : '—'),
+        `<div class="rowacts"><button class="btn sm" data-act="editRecurring" data-id="${esc(r.id)}">${esc(t('Edit'))}</button><button class="btn sm danger" data-act="delRecurring" data-id="${esc(r.id)}">✕</button></div>`] })),
+      { emptyText: t('None yet. Add rent, salaries… once: the app records them on their day, to pay.') }), { tight: true });
+}
+
+// Records the recurring expenses that are due (on opening any page; nothing is paid by itself).
+let recurringBusy = false;
+export function ensureRecurring() {
+  if (recurringBusy) return;
+  let need = false;
+  try { need = RC.recurringNeedsRun(); } catch (e) { console.warn('recurring', e); }
+  if (!need) return;
+  recurringBusy = true;
+  change(() => RC.recurringRun()).then(n => { if (n) toast(n === 1 ? t('1 recurring expense recorded, to pay.') : t('{n} recurring expenses recorded, to pay.', { n })); })
+    .catch(e => console.warn('recurring', e)).finally(() => { recurringBusy = false; });
 }
 
 // ---------- partners ----------
@@ -138,7 +166,18 @@ const expenseFields = e => [
   { name: 'amount', label: t('Amount'), type: 'money', value: e.amount ?? '' },
   { name: 'currency_code', label: t('Currency'), type: 'select', options: curOpts(), value: e.currency_code || 'GNF' },
   { name: 'expense_date', label: t('Date'), type: 'date', value: e.expense_date || today() },
-  { name: 'paid_from', label: t('Paid from'), type: 'select', options: paidFromOpts(), value: e._paid_from ?? '', hint: t('An account (converted if it is in another currency), or a partner from their own pocket (the business then owes it to them).') }
+  { name: 'paid_from', label: t('Paid from'), type: 'select', options: paidFromOpts(), value: e._paid_from ?? '', hint: t('An account (converted if it is in another currency), or a partner from their own pocket (the business then owes it to them). Not paid yet? Leave “Not paid from an account” and press Pay on the day you pay.') }
+];
+const recurringFields = r => [
+  { name: 'category', label: t('Category'), type: 'text', value: r.category || '', placeholder: t('Rent, salaries, transport…') },
+  { name: 'description', label: t('Description'), type: 'text', value: r.description || '' },
+  { name: 'amount', label: t('Amount'), type: 'money', value: r.amount ?? '' },
+  { name: 'currency_code', label: t('Currency'), type: 'select', options: curOpts(), value: r.currency_code || 'GNF' },
+  { name: 'every', label: t('How often'), type: 'select', options: [['month', t('Every month')], ['week', t('Every week')]], value: r.every || 'month', redraw: true },
+  { name: 'day', label: t('Day of the month'), type: 'number', value: r.day ?? 1, show: v => (v.every ?? r.every ?? 'month') === 'month', hint: t('29, 30 or 31: the last day in shorter months.') },
+  { name: 'start', label: t('From'), type: 'date', value: r.start || today(), hint: t('The first one. A date in the past records the ones already due, to pay.') },
+  { name: 'end', label: t('Until (optional)'), type: 'date', value: r.end || '' },
+  ...(r.id ? [{ name: 'paused', label: t('Paused (record nothing for now)'), type: 'checkbox', value: r.paused ? 1 : 0 }] : [])
 ];
 const settleFields = (v0) => [
   { name: 'settled_amount', label: t('In another currency (optional)'), type: 'money', hint: t('When the money changed currency on the way (they gave dollars, the account got francs): what the other side gave or got.') },
@@ -176,6 +215,20 @@ registerActions({
   // expenses
   newExpense: () => openForm({ title: t('New expense'), fields: expenseFields({}), submit: t('Add'), run: v => F.expenseNew(v), done: after() }),
   editExpense: (a) => { const e = one(`SELECT * FROM expenses WHERE id = ?`, [id(a.dataset.id)]); openForm({ title: t('Edit expense'), fields: expenseFields({ ...e, _paid_from: F.expensePaidFrom(e.id) }), run: v => F.expenseEdit(e.id, v), done: after() }); },
+  expShow: (a) => { UIX.show = a.dataset.v || ''; schedule(); },
+  payExpense: (a) => {
+    const e = one(`SELECT * FROM expenses WHERE id = ?`, [id(a.dataset.id)]);
+    const opts = paidFromOpts().filter(([k]) => k);
+    if (!opts.length) { toast(t('Add a cash account first (Money).')); return; }
+    openForm({ title: t('Pay this expense'), submit: t('Pay'), intro: esc(`${e.category}${e.description ? ' — ' + e.description : ''} · ${fmtMoney(e.amount, e.currency_code)} · ${fmtDate(e.expense_date)}`),
+      fields: [{ name: 'paid_from', label: t('Paid from'), type: 'select', options: opts, value: opts[0][0] },
+        { name: 'paid_on', label: t('Paid on'), type: 'date', value: today(), hint: t('The day the money really left. The expense stays on its own date in the profit and loss.') }],
+      run: v => F.expensePay(e.id, v), done: after() });
+  },
+  newRecurring: () => openForm({ title: t('New recurring expense'), submit: t('Save'), intro: esc(t('Recorded on its day each month or week, as “to pay”. No money leaves an account until you press Pay.')),
+    fields: recurringFields({}), run: v => RC.recurringNew(v), done: after() }),
+  editRecurring: (a) => { const r = RC.recurringGet(a.dataset.id); if (!r) return; openForm({ title: t('Edit recurring expense'), submit: t('Save'), fields: recurringFields(r), run: v => RC.recurringEdit(r.id, v), done: after() }); },
+  delRecurring: (a) => confirmAction({ title: t('Stop this recurring expense?'), text: t('Nothing more is recorded. The expenses it already recorded stay.'), confirm: t('Stop'), run: () => RC.recurringDelete(a.dataset.id), done: after() }),
   delExpense: (a) => confirmAction({ title: t('Delete this expense?'), text: t('The payment recorded for it is removed too.'), confirm: t('Delete'), run: () => F.expenseDelete(id(a.dataset.id)), done: after() }),
   expCsv: () => {
     const rows = all(`SELECT * FROM expenses ORDER BY expense_date DESC`);
