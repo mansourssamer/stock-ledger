@@ -269,7 +269,7 @@ export function orderDelete(orderId) {
   return t('Order deleted — any boxes it held are back in stock.');
 }
 
-export function orderFulfill(orderId, { delivered_on, credit_ok } = {}) {
+export function orderFulfill(orderId, { delivered_on, credit_ok, from_location_id } = {}) {
   const [totalNow] = Q.orderTotal(orderId);
   if (totalNow <= 0.004) refuse('This order is worth 0 — set a price per pair on its lines before fulfilling it.');
   const order = one(`SELECT * FROM orders WHERE id = ?`, [orderId]);
@@ -289,12 +289,19 @@ export function orderFulfill(orderId, { delivered_on, credit_ok } = {}) {
   const when = stamp(day);
   const short = pairsShort(orderId);
   if (short.length) refuse('Can’t deliver — not enough single pairs: {s}. Open another box of that model, or lower the quantity.', { s: short.join('; ') });
+  const fromLoc = from_location_id === undefined || from_location_id === null || from_location_id === '' ? null : asId(from_location_id);
+  if (fromLoc !== null && !one(`SELECT id FROM locations WHERE id = ?`, [fromLoc])) refuse('That place no longer exists. The order was not fulfilled.');
+  let elsewhere = 0;
   for (const line of all(`SELECT * FROM order_box_lines WHERE order_id = ? ORDER BY id`, [orderId])) {
     const already = val(`SELECT COUNT(*) FROM order_box_allocations WHERE order_box_line_id = ?`, [line.id]);
     const need = line.qty_boxes - already;
     if (need <= 0) continue;
-    const boxes = all(`SELECT * FROM boxes WHERE source_po_id IS ? AND source_label = ? AND status = 'in_stock' ORDER BY received_at, id LIMIT ?`, [line.source_po_id, line.source_label, need]);
+    // With a chosen place, its boxes go first (oldest first), then the other places if it has too few.
+    const boxes = fromLoc === null
+      ? all(`SELECT * FROM boxes WHERE source_po_id IS ? AND source_label = ? AND status = 'in_stock' ORDER BY received_at, id LIMIT ?`, [line.source_po_id, line.source_label, need])
+      : all(`SELECT * FROM boxes WHERE source_po_id IS ? AND source_label = ? AND status = 'in_stock' ORDER BY (location_id IS ?) DESC, received_at, id LIMIT ?`, [line.source_po_id, line.source_label, fromLoc, need]);
     if (boxes.length < need) refuse('Can’t fulfil — only {n} box(es) of “{l}” are still in stock but this order needs {k}.', { n: boxes.length, l: line.source_label, k: need });
+    if (fromLoc !== null) elsewhere += boxes.filter(b => b.location_id !== fromLoc).length;
     for (const b of boxes) {
       ins('order_box_allocations', { order_box_line_id: line.id, box_id: b.id });
       run(`UPDATE boxes SET status = 'sold', sold_order_id = ?, sold_at = ? WHERE id = ?`, [orderId, when, b.id]);
@@ -312,7 +319,10 @@ export function orderFulfill(orderId, { delivered_on, credit_ok } = {}) {
   const existing = Q.activeInvoice(orderId);
   const number = existing ? existing.invoice_number : createInvoice(orderId, when);
   const who = val(`SELECT c.name FROM orders o LEFT JOIN customers c ON c.id = o.customer_id WHERE o.id = ?`, [orderId]);
-  return t('Order delivered on {d}. Invoice {n}: {w} owes {a}.', { d: day, n: number, w: who || t('the customer'), a: money(totalNow, order.currency_code) });
+  const done = t('Order delivered on {d}. Invoice {n}: {w} owes {a}.', { d: day, n: number, w: who || t('the customer'), a: money(totalNow, order.currency_code) });
+  if (!elsewhere) return done;
+  const place = val(`SELECT name FROM locations WHERE id = ?`, [fromLoc]);
+  return done + ' ' + t('{n} box(es) were not in {p}, so they were taken from another place.', { n: elsewhere, p: place });
 }
 
 export function orderCancel(orderId) {

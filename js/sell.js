@@ -232,11 +232,15 @@ registerActions({
     const o = one(`SELECT * FROM orders WHERE id = ?`, [oid]);
     const c = o.customer_id !== null ? one(`SELECT * FROM customers WHERE id = ?`, [o.customer_id]) : null;
     const cs = c ? Q.creditStatus(c, Q.orderUsdToday(oid, o.currency_code)) : null;
+    const locs = all(`SELECT id, name FROM locations WHERE archived = 0 ORDER BY name`);
+    const hasBoxes = !!one(`SELECT 1 FROM order_box_lines WHERE order_id = ? LIMIT 1`, [oid]);
     openForm({
       title: t('Deliver the order'),
       intro: esc(t('The boxes leave stock, the costs are fixed, and the invoice is raised for {a}.', { a: fmtMoney(Q.orderTotal(oid)[0], o.currency_code) })),
       fields: [
         { name: 'delivered_on', label: t('Delivery date'), type: 'date', value: today() },
+        ...(locs.length >= 2 && hasBoxes ? [{ name: 'from_location_id', label: t('Take the boxes from'), type: 'select',
+          options: [['', t('Anywhere (oldest boxes first)')], ...locs.map(l => [l.id, l.name])], value: '' }] : []),
         ...(cs && cs.over ? [{ name: 'credit_ok', label: t('Deliver anyway (over the credit limit)'), type: 'checkbox' }] : [])
       ],
       submit: t('Deliver'),
