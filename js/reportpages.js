@@ -46,7 +46,7 @@ function rowLabel(r, withMonth = false) {
 }
 
 export function reportsNav(cur) {
-  const items = [['reports', t('Overview')], ['daily', t('Daily report')], ['sales', t('Sales')], ['monthly', t('Monthly')], ['styles', t('Styles and sizes')], ['pnl', t('Profit & loss')],
+  const items = [['reports', t('Overview')], ['daily', t('Daily report')], ['sales', t('Sales')], ['weekly', t('By model and week')], ['monthly', t('Monthly')], ['styles', t('Styles and sizes')], ['pnl', t('Profit & loss')],
     ['cashflow', t('Cash flow')], ['costing', t('Costing')], ['balance', t('Balance sheet')]];
   return `<nav class="subnav">${items.map(([k, l]) => `<a href="#/${k}"${cur === k ? ' aria-current="page"' : ''}>${esc(l)}</a>`).join('')}</nav>`;
 }
@@ -407,7 +407,97 @@ function stylesCsv(r, name) {
     [], ['SIZES'], ['size', 'pairs_received', 'pairs_sold', 'pct_sold', 'share_of_pairs_sold_pct'], ...r.sizes.map(x => [x.size, x.recv, x.sold, p2(x.pct), p2(x.share)])];
   downloadText(name, '\ufeff' + rows.map(row => row.map(csvCell).join(',')).join('\r\n'));
 }
-export const REPORT_SCREENS = { styles: { render: styles }, reports: { render: overview }, pnl: { render: pnl }, cashflow: { render: cashflow }, costing: { render: costing }, balance: { render: balance },
+// ---------- sales per model, week by week ----------
+// Cartons (and loose pairs) sold per model in each week, Monday to Sunday (R.weeklyModelReport).
+let WK = null;
+function weeksRange(a) {
+  const T = today();
+  if (a[0] === 'custom' && a[1] && a[2]) return a[1] <= a[2] ? ['custom', a[1], a[2]] : ['custom', a[2], a[1]];
+  if (a[0] === 'all') return ['all', val(`SELECT MIN(substr(fulfilled_at, 1, 10)) FROM orders WHERE status = 'fulfilled' AND fulfilled_at IS NOT NULL`) || T, T];
+  const n = ['4', '8', '12'].includes(a[0]) ? +a[0] : 8;
+  return [String(n), addDays(addDays(T, -R.weekday(T)), -7 * (n - 1)), T];
+}
+function weeksBar(preset, s, e) {
+  const chips = [['4', t('4 weeks')], ['8', t('8 weeks')], ['12', t('12 weeks')], ['all', t('All')]]
+    .map(([k, l]) => `<a class="chip" href="#/weekly/${k}" aria-pressed="${preset === k}">${esc(l)}</a>`).join('');
+  return `<div class="inline rbar"><div class="chips">${chips}</div><form class="dates" data-range="weekly"><input class="inp" type="date" name="s" value="${esc(s)}" max="${today()}">
+    <span>→</span><input class="inp" type="date" name="e" value="${esc(e)}" max="${today()}"><button class="btn sm">${esc(t('Show'))}</button></form></div>`;
+}
+const wkNum = v => fmtNum(pyRound(v, 1));
+const wkPairs = v => fmtNum(pyRound(v, 0));
+const pairsWord = v => (Math.abs(pyRound(v, 0)) === 1 ? t('pair') : t('pairs'));
+function weekly(...a) {
+  const [preset, s, e] = weeksRange(a);
+  const r = R.weeklyModelReport(s, e);
+  const period = preset === 'all' ? `${t('Since the start')} (${periodText(s, e)})` : periodText(s, e);
+  WK = { r, period, name: `${lang() === 'en' ? 'sales-model-week' : 'ventes-modele-semaine'}-${s}-${e}` };
+  loadPdfLib().catch(err => console.warn(err));   // ready before the tap
+  const g = r.gnf_per_usd, n = r.weeks.length || 1;
+  const cell = w => (w.boxes || w.pairs ? `${w.boxes ? wkNum(w.boxes) : ''}${w.pairs ? `<span class="sub">+ ${wkPairs(w.pairs)} ${esc(pairsWord(w.pairs))}</span>` : ''}` : '<span class="sub">–</span>');
+  const left = x => `${wkNum(x.left_boxes)}${x.loose_left ? `<span class="sub">+ ${wkPairs(x.loose_left)} ${esc(pairsWord(x.loose_left))}</span>` : ''}`;
+  const money = x => `${esc(usd0(x.revenue))}${g ? `<span class="sub">${esc(fmtMoney(x.revenue_gnf, 'GNF'))}</span>` : ''}`;
+  const idle = r.rows.filter(x => !x.boxes && !x.pairs && (x.left_boxes || x.loose_left));
+  const out = [header(t('Sales by model and week'), { sub: esc(period),
+    actions: `<button class="btn primary" data-act="weeklyPdfSend">${esc(t('Send the PDF'))}</button><button class="btn" data-act="weeklyPdfSave">${esc(t('Download the PDF'))}</button><button class="btn" data-act="weeklyCsv">${esc(t('Download CSV'))}</button>` }),
+    reportsNav('weekly'), weeksBar(preset, s, e)];
+  out.push(tiles([tile(t('Boxes sold'), esc(wkNum(r.totals.boxes)), r.totals.pairs ? esc(t('+ {p} loose pairs', { p: wkPairs(r.totals.pairs) })) : ''),
+    tile(t('Per week'), esc(fmtNum(pyRound(r.totals.boxes / n, 1))), esc(t('{n} weeks', { n }))),
+    tile(t('Sales'), big(r.totals.revenue), g ? esc(fmtMoney(r.totals.revenue_gnf, 'GNF')) : ''),
+    tile(t('Models with no sale'), esc(fmtNum(idle.length)), esc(t('{b} boxes in stock', { b: wkNum(idle.reduce((t2, x) => t2 + x.left_boxes, 0)) })))]));
+  // the model, its total and what is left come first (in view on a phone), then the weeks, then the money
+  const cols = [{ h: t('Model'), cls: 'stick wrapsub' }, { h: t('Total'), n: true }, { h: t('In stock'), n: true }, ...r.weeks.map(w => ({ h: shortDate(w.start), n: true })), { h: t('Sales'), n: true }];
+  const rows = r.rows.map(x => ({ cls: x.boxes || x.pairs ? '' : 'dim',
+    cells: [`${esc(x.label)}${x.loose ? `<span class="sub">${esc(t('loose pairs, box not known'))}</span>` : ''}`, `<b>${cell(x)}</b>`, left(x), ...x.weeks.map(cell), money(x)] }));
+  out.push(panel(t('By model'), table(cols, rows, { emptyText: t('No sales in this period.'),
+    foot: [esc(t('Total')), `<b>${cell(r.totals)}</b>`, left(r.totals), ...r.totals.weeks.map(cell), money(r.totals)] }),
+    { tight: true, actions: `<span class="sub">${esc(t('Boxes sold each week (Monday to Sunday), by delivery day; returns come off in their week.'))}</span>` }));
+  return out.join('');
+}
+// The same report as a PDF file (landscape A4); more than 12 weeks go in several tables.
+function weeklyPdf(r, period, fileName) {
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ unit: 'pt', format: 'a4', orientation: 'landscape' });
+  const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = 36, INK = [28, 37, 48];
+  const T = v => pdfText(v === null || v === undefined ? '' : String(v));
+  const g = r.gnf_per_usd;
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(16); doc.setTextColor(...INK); doc.text(T(t('Sales by model and week')), M, M + 8);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(90);
+  doc.text(T(`${period} · ${t('Boxes sold')}: ${wkNum(r.totals.boxes)}${r.totals.pairs ? ' ' + t('+ {p} loose pairs', { p: wkPairs(r.totals.pairs) }) : ''} · ${t('Sales')}: ${usd0(r.totals.revenue)}${g ? ' = ' + fmtMoney(r.totals.revenue_gnf, 'GNF') : ''}`), M, M + 26);
+  const base = { margin: { left: M, right: M, top: M, bottom: 40 }, theme: 'grid',
+    styles: { font: 'helvetica', fontSize: 8, cellPadding: 3.5, textColor: INK, lineColor: [220, 214, 201], lineWidth: 0.4, overflow: 'linebreak' },
+    headStyles: { fillColor: INK, textColor: 255, fontStyle: 'bold', fontSize: 7.5 }, footStyles: { fillColor: [238, 234, 225], textColor: INK, fontStyle: 'bold' } };
+  const c = w => (w.boxes || w.pairs ? `${w.boxes ? wkNum(w.boxes) : ''}${w.pairs ? `${w.boxes ? '\n' : ''}+${wkPairs(w.pairs)} ${pairsWord(w.pairs)}` : ''}` : '–');
+  const CH = 12;
+  let y = M + 46;
+  for (let k = 0; k < Math.max(1, r.weeks.length); k += CH) {
+    const ws = r.weeks.slice(k, k + CH), last = k + CH >= r.weeks.length;
+    const extra = last ? [t('Total'), t('Sales') + ' ($)', t('In stock')] : [];
+    const right = Object.fromEntries([...Array(ws.length + extra.length).keys()].map(i => [i + 1, { halign: 'right' }]));
+    doc.autoTable({ ...base, startY: y, head: [[t('Model'), ...ws.map(w => shortDate(w.start)), ...extra].map(T)],
+      body: r.rows.map(x => [x.label + (x.loose ? ` (${t('loose pairs, box not known')})` : ''), ...ws.map((_, i) => c(x.weeks[k + i])),
+        ...(last ? [c(x), usd0(x.revenue), wkNum(x.left_boxes) + (x.loose_left ? ` + ${wkPairs(x.loose_left)} ${pairsWord(x.loose_left)}` : '')] : [])].map(T)),
+      foot: [[t('Total'), ...ws.map((_, i) => c(r.totals.weeks[k + i])), ...(last ? [c(r.totals), usd0(r.totals.revenue), wkNum(r.totals.left_boxes)] : [])].map(T)],
+      showFoot: 'lastPage', columnStyles: { 0: { cellWidth: 170 }, ...right } });
+    y = doc.lastAutoTable.finalY + 22;
+    if (!last && y > H - 120) { doc.addPage(); y = M; }
+  }
+  if (y > H - 50) { doc.addPage(); y = M; }
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(110);
+  doc.text(T(t('Boxes sold each week (Monday to Sunday), by delivery day; returns come off in their week.')), M, y);
+  const np = doc.internal.getNumberOfPages();
+  for (let i = 1; i <= np; i++) { doc.setPage(i); doc.setFontSize(8); doc.setTextColor(120); doc.text(T(`Stock & Ledger · ${t('Sales by model and week')} · ${period}`), M, H - 20); doc.text(`${i} / ${np}`, W - M, H - 20, { align: 'right' }); }
+  return new File([doc.output('blob')], fileName, { type: 'application/pdf' });
+}
+const sendWeeklyPdf = share => { if (!WK) return; deliverPdf(() => weeklyPdf(WK.r, WK.period, WK.name + '.pdf'), share, t('Sales by model and week')); };
+function weeklyCsv(r, name) {
+  const p2 = v => pyRound(v || 0, 2);
+  const rows = [['model', 'week_start', 'week_end', 'boxes_sold', 'loose_pairs_sold'],
+    ...r.rows.flatMap(x => x.weeks.map((w, i) => [x.label, r.weeks[i].start, r.weeks[i].end, p2(w.boxes), p2(w.pairs)])),
+    [], ['model', 'boxes_sold', 'loose_pairs_sold', 'sales_usd', 'sales_gnf', 'boxes_in_stock', 'loose_pairs_in_stock'],
+    ...r.rows.map(x => [x.label, p2(x.boxes), p2(x.pairs), p2(x.revenue), p2(x.revenue_gnf), p2(x.left_boxes), p2(x.loose_left)])];
+  downloadText(name + '.csv', '\ufeff' + rows.map(row => row.map(csvCell).join(',')).join('\r\n'));
+}
+export const REPORT_SCREENS = { styles: { render: styles }, weekly: { render: weekly }, reports: { render: overview }, pnl: { render: pnl }, cashflow: { render: cashflow }, costing: { render: costing }, balance: { render: balance },
   daily: { render: daily }, sales: { render: sales }, monthly: { render: monthly } };
 
 registerActions({
@@ -417,6 +507,8 @@ registerActions({
   salesCsv: () => { if (LAST) salesCsv(LAST.rep, LAST.name); },
   stylesCsv: () => { if (STY) stylesCsv(STY.r, STY.name); },
   stylesPdfSend: () => sendStylesPdf(true), stylesPdfSave: () => sendStylesPdf(false),
+  weeklyCsv: () => { if (WK) weeklyCsv(WK.r, WK.name); },
+  weeklyPdfSend: () => sendWeeklyPdf(true), weeklyPdfSave: () => sendWeeklyPdf(false),
   copyText: async (a) => {
     const pre = a.closest('.panel').querySelector('.copytext');
     try { await navigator.clipboard.writeText(pre.textContent); toast(t('Copied.')); } catch { toast(t('Select the text and copy it.')); }

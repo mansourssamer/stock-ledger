@@ -736,3 +736,68 @@ export function styleSizeReport(start, end) {
     boxes_sold: boxesSold, pairs_sold: sumv([...byProduct.values()].map(p => p.qty)), loose_pairs: loosePairs, size_pairs: soldPairs,
     styles, runs: runRows, pairs, sizes };
 }
+
+// ---------- sales per model, week by week ----------
+// Cartons and loose pairs sold per model (the boxes' label) in each week, Monday to Sunday, from
+// the day of delivery; returns come off in the week they are recorded. It only reads.
+export function weeklyModelReport(start, end) {
+  const endI = end + ' 23:59:59';
+  const dn = d => Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)) / 86400000;
+  const ws0 = addDays(start, -weekday(start));
+  const weeks = [];
+  for (let d = ws0; d <= end; d = addDays(d, 7)) { const e = addDays(d, 6); weeks.push({ start: d, end: e < end ? e : end }); }
+  const wi = day => Math.floor((dn(d10(day)) - dn(ws0)) / 7);
+  const g = Q.latestRate('GNF'), gnfPer = g && g.usd_per_unit ? 1 / g.usd_per_unit : null;
+  const inGnf = (amount, cur, fx) => (cur === 'GNF' ? amount : gnfPer ? amount * fx * gnfPer : 0);
+  const rows = new Map();
+  const rowOf = (label, loose = false) => {
+    const k = (label === null || label === undefined || label === '') ? '—' : String(label);
+    if (!rows.has(k)) rows.set(k, { label: k, loose, weeks: weeks.map(() => ({ boxes: 0, pairs: 0 })), boxes: 0, pairs: 0, revenue: 0, revenue_gnf: 0, left_boxes: 0, loose_left: 0 });
+    return rows.get(k);
+  };
+  const put = (row, day, boxes, pairs, usd, gnf) => {
+    const i = wi(day);
+    if (i < 0 || i >= weeks.length) return;
+    row.weeks[i].boxes += boxes; row.weeks[i].pairs += pairs;
+    row.boxes += boxes; row.pairs += pairs; row.revenue += usd; row.revenue_gnf += gnf;
+  };
+  // what is left now
+  for (const r of all(`SELECT source_label as label, COUNT(*) as n FROM boxes WHERE status = 'in_stock' GROUP BY source_label`)) rowOf(r.label).left_boxes += r.n;
+  for (const r of all(`SELECT b.source_label as label, SUM(bi.qty_left) as q FROM boxes b JOIN box_items bi ON bi.box_id = b.id WHERE b.status = 'open' GROUP BY b.source_label`))
+    rowOf(r.label).loose_left += r.q || 0;
+  // whole boxes delivered
+  for (const r of all(`SELECT o.fulfilled_at as day, o.currency_code as cur, ${orderFx('o.')} as fx, bl.source_label as label, bl.qty_boxes as q, bl.price_per_box as p
+                       FROM order_box_lines bl JOIN orders o ON o.id = bl.order_id
+                       WHERE o.status = 'fulfilled' AND o.fulfilled_at IS NOT NULL AND o.fulfilled_at >= ? AND o.fulfilled_at <= ?`, [start, endI]))
+    put(rowOf(r.label), r.day, r.q, 0, r.q * r.p * r.fx, inGnf(r.q * r.p, r.cur, r.fx));
+  // loose pairs delivered, under the model of the box they were taken from
+  for (const it of all(`SELECT oi.id, oi.qty, oi.unit_price as p, o.fulfilled_at as day, o.currency_code as cur, ${orderFx('o.')} as fx, pr.name as pname
+                        FROM order_items oi JOIN orders o ON o.id = oi.order_id JOIN variants v ON v.id = oi.variant_id JOIN products pr ON pr.id = v.product_id
+                        WHERE oi.box_id IS NULL AND o.status = 'fulfilled' AND o.fulfilled_at IS NOT NULL AND o.fulfilled_at >= ? AND o.fulfilled_at <= ?`, [start, endI])) {
+    const picks = all(`SELECT b.source_label as label, SUM(pp.qty) as q FROM pair_picks pp LEFT JOIN boxes b ON b.id = pp.box_id
+                       WHERE pp.order_item_id = ? AND pp.kind = 'sale' GROUP BY b.source_label`, [it.id]);
+    const tot = picks.reduce((s, x) => s + (x.q || 0), 0);
+    const parts = tot ? picks.map(x => [x.label, (x.q || 0) / tot]) : [[null, 1]];
+    for (const [label, sh] of parts) {
+      const row = label === null || label === undefined ? rowOf(it.pname, true) : rowOf(label);
+      put(row, it.day, 0, it.qty * sh, it.qty * sh * it.p * it.fx, inGnf(it.qty * sh * it.p, it.cur, it.fx));
+    }
+  }
+  // returns, in the week they were recorded
+  for (const r of all(`SELECT ri.id, ri.qty, ri.refund_amount as amt, ri.order_box_line_id as bl, r.created_at as day, o.currency_code as cur, ${orderFx('o.')} as fx,
+                              bl.source_label as label, pr.name as pname
+                       FROM return_items ri JOIN returns r ON r.id = ri.return_id JOIN orders o ON o.id = r.order_id
+                       LEFT JOIN order_box_lines bl ON bl.id = ri.order_box_line_id LEFT JOIN order_items oi ON oi.id = ri.order_item_id
+                       LEFT JOIN variants v ON v.id = oi.variant_id LEFT JOIN products pr ON pr.id = v.product_id
+                       WHERE o.status = 'fulfilled' AND r.created_at >= ? AND r.created_at <= ?`, [start, endI])) {
+    if (r.bl) { put(rowOf(r.label), r.day, -r.qty, 0, -r.amt * r.fx, -inGnf(r.amt, r.cur, r.fx)); continue; }
+    const pk = one(`SELECT b.source_label as label FROM pair_picks pp LEFT JOIN boxes b ON b.id = pp.box_id WHERE pp.return_item_id = ? AND pp.kind = 'return' AND pp.box_id IS NOT NULL LIMIT 1`, [r.id]);
+    put(pk ? rowOf(pk.label) : rowOf(r.pname, true), r.day, 0, -r.qty, -r.amt * r.fx, -inGnf(r.amt, r.cur, r.fx));
+  }
+  const list = [...rows.values()].filter(x => x.boxes || x.pairs || x.left_boxes || x.loose_left || x.weeks.some(w => w.boxes || w.pairs))
+    .sort((a, b) => b.boxes - a.boxes || b.pairs - a.pairs || b.left_boxes - a.left_boxes || a.label.localeCompare(b.label));
+  const totals = { weeks: weeks.map((_, i) => ({ boxes: list.reduce((s, x) => s + x.weeks[i].boxes, 0), pairs: list.reduce((s, x) => s + x.weeks[i].pairs, 0) })),
+    boxes: list.reduce((s, x) => s + x.boxes, 0), pairs: list.reduce((s, x) => s + x.pairs, 0), revenue: list.reduce((s, x) => s + x.revenue, 0),
+    revenue_gnf: list.reduce((s, x) => s + x.revenue_gnf, 0), left_boxes: list.reduce((s, x) => s + x.left_boxes, 0), loose_left: list.reduce((s, x) => s + x.loose_left, 0) };
+  return { start, end, weeks, rows: list, totals, gnf_per_usd: gnfPer };
+}
